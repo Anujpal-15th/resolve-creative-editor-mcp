@@ -897,8 +897,9 @@ def doctor(a=None):
         # path the same way Python does, so the bridge can silently never connect.
         report["warning"] = ("bridge folder path has non-ASCII characters; Resolve's Lua console may read "
                              "%USERPROFILE% differently and never find this folder. If the bridge never "
-                             "connects, set RESOLVE_BRIDGE_DIR to an ASCII-only path, and set the matching "
-                             "BRIDGE_DIR before the Console line in README step 3.")
+                             "connects, copy resolve_bridge.lua to an ASCII-only folder, set RESOLVE_BRIDGE_DIR to it, "
+                             "and in the Console set BRIDGE_DIR to the same folder before loading the script from "
+                             "there. BRIDGE_DIR must end with a backslash. See DOCTOR_ASCII_BRIDGE_DIR.md.")
     try:
         res = M.call_bridge("get_state", {}, timeout=6, ack_timeout=4)
         report["bridge"] = "connected" if res.get("ok") else res.get("error")

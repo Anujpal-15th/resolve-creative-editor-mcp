@@ -139,6 +139,7 @@ class Doctor(unittest.TestCase):
             r = E.doctor()
             self.assertFalse(r["bridge_dir_ascii_safe"])
             self.assertIn("RESOLVE_BRIDGE_DIR", r["warning"])
+            self.assertIn("end with a backslash", r["warning"])  # the bridge joins file names straight onto it
         finally:
             M.DIR = old
 
