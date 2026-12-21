@@ -19,9 +19,26 @@ started. `doctor()`'s `bridge_dir_ascii_safe` field exists to surface that speci
 leaving the user to guess, by pointing at the already-supported `RESOLVE_BRIDGE_DIR` / `BRIDGE_DIR`
 override.
 
-This project's own `THIRD_PARTY_NOTICES.md` and `emircbngl/davinci-resolve-mcp-free`'s CHANGELOG
-independently document fixing the same class of bug (that project resolves a Windows 8.3 short path for
-exactly this reason). This repo's fix is a diagnostic, not the deeper 8.3-short-path resolution — that
+## How to work around it
+
+1. Make a folder with only plain English characters in its path, such as `C:\rce`, and copy `resolve_bridge.lua` there.
+2. Set the environment variable `RESOLVE_BRIDGE_DIR` to `C:\rce` for your MCP client, then restart the client.
+3. In Resolve's Console (Lua tab), run this instead of the line in README step 3, which uses the folder that fails:
+
+   ```lua
+   BRIDGE_DIR = "C:\\rce\\"; dofile(BRIDGE_DIR .. "resolve_bridge.lua")
+   ```
+
+`BRIDGE_DIR` **must end with a backslash** (written `\\` in Lua). The bridge joins file names straight onto it, so
+without one it looks for `C:\rcerequest.lua` and never connects.
+
+That line is for Resolve 21.1 and older. On 21.2 and newer, `dofile` is gone, and it hasn't been checked whether a
+script started with `fusion:RunScript` can see `BRIDGE_DIR`.
+
+## Related work
+
+The CHANGELOG of `emircbngl/davinci-resolve-mcp-free` describes fixing the same class of bug by resolving a
+Windows 8.3 short path. This repo's fix is a diagnostic, not the deeper 8.3-short-path resolution — that
 deeper fix is still open and needs a real non-ASCII-username Windows account to verify.
 
 ## What's tested here
@@ -30,7 +47,7 @@ deeper fix is still open and needs a real non-ASCII-username Windows account to 
 - `test_ascii_bridge_dir_is_reported_without_a_warning` — an ordinary ASCII temp folder reports
   `bridge_dir_ascii_safe: True` and no `warning` key.
 - `test_non_ascii_bridge_dir_is_flagged` — a folder path containing `café` reports
-  `bridge_dir_ascii_safe: False` and a `warning` naming `RESOLVE_BRIDGE_DIR`.
+  `bridge_dir_ascii_safe: False` and a `warning` naming `RESOLVE_BRIDGE_DIR` and the closing backslash.
 
 Both monkeypatch `mcp_server.DIR` directly (the same pattern `Base.use()` already uses for
 `mcp_server.call_bridge` elsewhere in this file) — no Resolve, network, or live bridge involved. Run them
@@ -51,8 +68,7 @@ present so the Lua-bridge integration tests and real-FFmpeg tests ran rather tha
 
 ## What's still not verified
 
-Nothing here has been run against a real DaVinci Resolve instance. `tests/live_resolve.py` — the only
-check that touches actual Resolve — has not been run by anyone yet for the current state of `main`
-(post-PR #4) or for this branch. The 8.3-short-path fix itself (as opposed to this diagnostic) is not
-implemented; see this repo's `PATCH_NOTES.md` and `THIRD_PARTY_NOTICES.md` for the broader context this
-grew out of.
+This diagnostic and the workaround above have not been tried with a real non-ASCII Windows username or in real
+Resolve. For the connector as a whole, `tests/live_resolve.py` passed 23 of 23 on Resolve 21.1.0.17 free on
+2026-12-21, on the first version of the PR #4 fixes. It has not been rerun since the later changes; see
+`PATCH_NOTES.md`. The 8.3-short-path fix itself (as opposed to this diagnostic) is not implemented.
