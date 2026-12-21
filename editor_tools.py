@@ -894,8 +894,7 @@ def doctor(a=None):
               "bridge_folder": M.DIR, "bridge_dir_ascii_safe": M.DIR.isascii()}
     if not report["bridge_dir_ascii_safe"]:
         # Resolve's embedded Lua os.getenv("USERPROFILE") is not guaranteed to read a non-ASCII profile
-        # path the same way Python does, so the bridge can silently never connect. See
-        # CONNECTOR_PROMPTS.txt finding P0-2.
+        # path the same way Python does, so the bridge can silently never connect.
         report["warning"] = ("bridge folder path has non-ASCII characters; Resolve's Lua console may read "
                              "%USERPROFILE% differently and never find this folder. If the bridge never "
                              "connects, set RESOLVE_BRIDGE_DIR to an ASCII-only path, and set the matching "

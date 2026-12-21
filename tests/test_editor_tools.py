@@ -118,6 +118,31 @@ class Timecode(unittest.TestCase):
         self.assertEqual(E.seconds_to_frames(1.001, Fraction(30000, 1001)), 30)
 
 
+class Doctor(unittest.TestCase):
+    """Resolve's Lua os.getenv("USERPROFILE") is not guaranteed to read a non-ASCII profile path the way
+    Python does, so doctor() should say so instead of just failing silently when the bridge never connects."""
+
+    def test_ascii_bridge_dir_is_reported_without_a_warning(self):
+        old = M.DIR
+        M.DIR = tempfile.mkdtemp()
+        try:
+            r = E.doctor()
+            self.assertTrue(r["bridge_dir_ascii_safe"])
+            self.assertNotIn("warning", r)
+        finally:
+            M.DIR = old
+
+    def test_non_ascii_bridge_dir_is_flagged(self):
+        old = M.DIR
+        M.DIR = os.path.join(tempfile.mkdtemp(), "caf\u00e9")
+        try:
+            r = E.doctor()
+            self.assertFalse(r["bridge_dir_ascii_safe"])
+            self.assertIn("RESOLVE_BRIDGE_DIR", r["warning"])
+        finally:
+            M.DIR = old
+
+
 class Inspection(Base):
     def test_summary_ignores_transitions_and_is_compact(self):
         items = [item("a", 1000, 10), item("t", 1005, 10, name="Cross Dissolve", type="transition"), item("b", 1010, 10)]
