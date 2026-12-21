@@ -644,7 +644,8 @@ function OPS.export_frame(a)
     if h and base > 0 then
       local minutes = h * 60 + m
       local frame = (minutes * 60 + s) * base + f
-      if tostring(t:GetSetting("timelineDropFrameTimecode")) == "1" then
+      local drop = tostring(t:GetSetting("timelineDropFrameTimecode")):lower()
+      if drop == "1" or drop == "true" then  -- same values as _clock() in editor_tools.py
         frame = frame - math.floor(base / 15 + 0.5) * (minutes - math.floor(minutes / 10))
       end
       if frame >= t:GetEndFrame() then error(a.timecode .. " is past the end of the timeline", 0) end

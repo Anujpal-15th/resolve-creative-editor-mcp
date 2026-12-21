@@ -78,13 +78,23 @@ class BridgeClient(unittest.TestCase):
         self.assertEqual(got, {0: 0, 1: 1, 2: 2})
         self.assertEqual(b.trampled, 0)
 
+    def test_waits_for_a_slow_request_longer_than_the_ack_timeout(self):
+        b, got = self.bridge(work=1.2), {}
+        first = threading.Thread(target=lambda: got.update(M.call_bridge("echo", {"n": 1}, timeout=5)))
+        first.start()
+        time.sleep(0.2)
+        r = M.call_bridge("echo", {"n": 2}, timeout=5, ack_timeout=0.4)
+        first.join(6)
+        self.assertEqual((got.get("result"), r["result"]), ({"n": 1}, {"n": 2}))
+        self.assertEqual(b.trampled, 0)
+
     def test_busy_bridge_is_named_and_left_alone(self):
         b, got = self.bridge(work=1.5), {}
         first = threading.Thread(target=lambda: got.update(M.call_bridge("echo", {"n": 1}, timeout=5)))
         first.start()
         time.sleep(0.3)
         with self.assertRaisesRegex(ConnectionError, "[Aa]nother session"):
-            M.call_bridge("echo", {"n": 2}, timeout=2, ack_timeout=0.3)
+            M.call_bridge("echo", {"n": 2}, timeout=0.5, ack_timeout=0.3)
         first.join(6)
         self.assertEqual(got.get("result"), {"n": 1})
         self.assertEqual(b.trampled, 0)

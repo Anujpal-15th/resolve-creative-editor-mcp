@@ -176,6 +176,30 @@ class On211(unittest.TestCase):
         # Real Resolve 21.1 accepts times past the end and shows black.
         self.legacy("export_frame", timecode="01:00:02:00", error="past the end")
 
+    def test_export_frame_end_check_in_drop_frame(self):
+        self.place(frames=60)  # ends at frame 108060, which is 01:00:05;18 in drop frame
+        for flag in ("1", "true"):
+            with self.subTest(flag):
+                E._b("set_timeline_settings", settings={"timelineFrameRate": "29.97", "timelineDropFrameTimecode": flag})
+                self.assertEqual(self.legacy("export_frame", timecode="01:00:05:17")["type"], "image")
+                self.legacy("export_frame", timecode="01:00:05:18", error="past the end")
+
+    def test_batch_preview_shows_detected_audio_markers(self):
+        ops = [{"tool": "add_audio_markers", "args": {"path": "x", "kind": "beats"}}]
+        with mock.patch.object(E, "_beats", return_value=[1.5]):
+            r = self.edit("batch", "preview", operations=ops)
+        self.assertEqual(r["plan"][0]["preview"].get("times"), [[1.5, 1.5]])
+        self.assertEqual(self.legacy("list_markers"), [])
+
+    def test_failed_dry_run_is_not_logged_as_an_edit(self):
+        with mock.patch.object(E, "_beats", side_effect=RuntimeError("bad file")), mock.patch.object(E, "log_audit") as log:
+            with self.assertRaises(RuntimeError):
+                self.edit("add_audio_markers", path="x", kind="beats", dry_run=True)
+            log.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                self.edit("add_audio_markers", path="x", kind="beats")
+            log.assert_called_once()
+
     def test_legacy_render(self):
         self.assertEqual(self.legacy("list_render_presets"), ["H.264 Master"])  # without Resolve's __flags
         self.legacy("queue_render", target_dir="D:\\out", name="x", preset="none", error="preset not found")

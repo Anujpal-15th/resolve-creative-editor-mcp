@@ -89,7 +89,11 @@ function Item:AddTransition(o)
 end
 
 function Timeline:GetName() return self.name end
-function Timeline:GetSetting(k) return ({ timelineFrameRate = 30, timelineDropFrameTimecode = "0" })[k] or self.settings[k] end
+function Timeline:GetSetting(k)
+  local v = self.settings[k]
+  if v == "true" then return true end  -- some builds may hand back booleans
+  return v or ({ timelineFrameRate = 30, timelineDropFrameTimecode = "0" })[k]
+end
 function Timeline:SetSetting(k, v) self.settings[k] = v; return true end
 function Timeline:GetStartFrame() return 108000 end
 function Timeline:GetEndFrame() local e = 108000; for _, x in ipairs(self.items) do e = math.max(e, x:GetEnd()) end; return e end

@@ -910,8 +910,10 @@ def doctor(a=None):
 
 
 def _preview_step(tool, args):
-    """Only tools that take confirm have a preview; calling any other writing tool would really do it."""
-    if tool in READ_ONLY or tool in CONFIRMED:
+    """Only tools that take confirm or dry_run have a preview; calling any other writing tool would really do it."""
+    if tool in DRY_RUN:
+        args = {**args, "dry_run": True}
+    if tool in DRY_RUN or tool in READ_ONLY or tool in CONFIRMED:
         return run(tool, {k: v for k, v in args.items() if k != "confirm"})
     return {"will_run_with": args}
 
@@ -948,6 +950,7 @@ HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_ran
             "export_timeline": export_timeline, "qc_file": qc_file, "batch": batch, "audit_log": audit_log}
 READ_ONLY = {"doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file"}
 CONFIRMED = {t["name"] for t in TOOLS if "confirm" in t["inputSchema"]["properties"]}
+DRY_RUN = {t["name"] for t in TOOLS if "dry_run" in t["inputSchema"]["properties"]}
 
 
 def run(name, args):
@@ -958,7 +961,8 @@ def run(name, args):
         result = HANDLERS[name](args)
     except Exception:
         invalidate()  # the edit may have partly happened
-        if name not in READ_ONLY and (args.get("confirm") or name not in CONFIRMED):
+        previewing = args.get("dry_run") if name in DRY_RUN else False
+        if name not in READ_ONLY and not previewing and (args.get("confirm") or name not in CONFIRMED):
             log_audit("edit__" + name, args, "failed")
         raise
     if expected and isinstance(result, dict):

@@ -16,6 +16,7 @@ The running bridge changes only after the new `resolve_bridge.lua` is copied (`s
 - `place_clips` measured clips in source frames, so it could miss an overlap when the clip's frame rate is lower than
   the timeline's.
 - Two MCP clients could overwrite or delete each other's request. A file lock (`bridge.lock`) now makes them take turns.
+  A waiting request gives up only after its own full timeout, normally 120 seconds.
 - One failed `SavePrefs` ended the whole bridge on 21.1. Replies are now tried three times, then logged.
 - A timeout says the edit may still finish. Edits that raise an error are now in the audit log.
 - If a child server crashes, the call fails at once instead of after 30 minutes, and the next call restarts it. The

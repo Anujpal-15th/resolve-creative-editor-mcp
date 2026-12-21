@@ -224,7 +224,7 @@ def _retry_locked(action, *paths):
 
 
 def call_bridge(op, args, timeout=120, ack_timeout=15):  # Resolve can stall a few seconds (e.g. LUT rescans)
-    with _bridge_lock(ack_timeout):
+    with _bridge_lock(timeout):  # not ack_timeout: the holder may be running a slow but healthy operation
         return _exchange(op, args, timeout, ack_timeout)
 
 
