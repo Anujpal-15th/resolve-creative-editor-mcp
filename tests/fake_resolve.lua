@@ -1,0 +1,209 @@
+-- A small stateful stand-in for Resolve's API, for tests/test_bridge_ops.py. It follows the behaviour this project has
+-- written down (copies and new timelines become current, titles are always 5 s, lists carry __flags). It is a model of
+-- Resolve, not evidence about Resolve. Python supplies: note(key, value), touch(path), export_csv(path, comments).
+local n = 0
+local function uid(p) n = n + 1; return p .. n end
+local function class() local c = {}; c.__index = c; return c end
+local function list(t) local r = { __flags = 2097152 }; for i, v in ipairs(t) do r[i] = v end; return r end
+local function copy(t) local r = {}; for k, v in pairs(t) do r[k] = v end; return r end
+local function drop(t, x) for i = #t, 1, -1 do if t[i] == x then table.remove(t, i) end end end
+
+local project = { name = "demo", timelines = {}, settings = {}, jobs = {} }
+
+local Clip = class()
+function Clip:GetMediaId() return self.id end
+function Clip:GetName() return self.name end
+function Clip:GetClipProperty() return { Type = self.kind, Frames = tostring(self.frames), FPS = self.fps, ["File Path"] = self.path } end
+function Clip:SetMetadata(k, v) self[k] = v; return true end
+function Clip:GetTimeline() return self.timeline end
+local function new_clip(name, frames, fps, path)
+  return setmetatable({ id = uid("media"), name = name, frames = frames, fps = fps, path = path, kind = "Video + Audio" }, Clip)
+end
+
+local Folder = class()
+function Folder:GetName() return self.name end
+function Folder:GetClipList() return list(self.clips) end
+function Folder:GetSubFolderList() return list(self.subs) end
+local function new_folder(name) return setmetatable({ name = name, clips = {}, subs = {} }, Folder) end
+local root = new_folder("Master")
+local current_folder = root
+root.clips = { new_clip("a.mp4", 300, "30", "C:\\v\\a.mp4"), new_clip("slow.mp4", 300, "15", "C:\\v\\slow.mp4") }
+
+local Tool = class()
+Tool.ID = "TextPlus"
+function Tool:SetInput(k, v) self.inputs[k] = v; note(k, type(v) == "table" and (v[1] .. "," .. v[2]) or v) end
+function Tool:GetInput(k) return self.inputs[k] end
+function Tool:GetInputList() return { { GetAttrs = function() return { INPS_ID = "Size" } end } } end
+
+local Item = class()
+function Item:GetUniqueId() return self.id end
+function Item:GetName() return self.name end
+function Item:GetStart() return self.start end
+function Item:GetEnd() return self.start + self.duration end
+function Item:GetDuration() return self.duration end
+function Item:GetLeftOffset() return self.left end
+function Item:GetType() return self.type or self.kind end
+function Item:GetProperty(k) if k then return self.props[k] end return copy(self.props) end
+function Item:SetProperty(k, v) if self.props[k] == nil then return false end self.props[k] = v; return true end
+function Item:GetFades() return copy(self.fades) end
+function Item:SetFades(f) self.fades = copy(f); return true end
+function Item:GetClipEnabled() return self.enabled end
+function Item:SetClipEnabled(v) self.enabled = v; return true end
+function Item:GetClipColor() return self.color end
+function Item:SetClipColor(v) self.color = v; return true end
+function Item:GetFlagList() return list(self.flags) end
+function Item:AddFlag(v) self.flags[#self.flags + 1] = v; return true end
+function Item:GetMarkers() return self.markers end
+function Item:AddMarker(f, color, name, text, duration, data)
+  self.markers[f] = { color = color, name = name, note = text, duration = duration, customData = data }; return true
+end
+function Item:GetMediaPoolItem() return self.clip end
+function Item:GetLinkedItems() return list(self.linked) end
+function Item:GetSpeed() return { Percentage = self.speed } end
+function Item:SetSpeed(s) self.speed = s.Percentage; return true end
+function Item:GetSourceStartFrame() return self.left end
+function Item:GetSourceEndFrame() return self.left + self.duration end
+function Item:GetFusionCompCount() return self.tool and 1 or 0 end
+function Item:GetFusionCompByIndex() local t = self.tool; return t and { FindToolByID = function() return t end } end
+function Item:GetTakesCount() return 0 end
+function Item:GetNumNodes() return 1 end
+function Item:GetNodeGraph() return { GetNumNodes = function() return 1 end } end
+function Item:SetCDL(c) self.grade = c.Slope; note("cdl", c.Slope .. "|" .. c.Saturation); return true end
+function Item:SetLUT(node, path) note("lut", path); return true end
+function Item:CopyGrades(to) for _, x in ipairs(to) do x.grade = self.grade; note("grade_copied", tostring(self.grade)) end; return true end
+local Timeline = class()
+local function new_item(t, kind, track, name, start, duration, left, clip)
+  local it = setmetatable({ id = uid("item"), kind = kind, track = track, name = name, start = start, duration = duration, left = left,
+    clip = clip, enabled = true, color = "", flags = {}, markers = {}, linked = {}, speed = 100, fades = { FadeIn = 0, FadeOut = 0 },
+    props = kind == "video" and { Pan = 0, ZoomX = 1, ZoomY = 1, Opacity = 100, FlipX = false } or { AudioVolume = 0, AudioPan = 0 },
+    timeline = t }, Item)
+  t.items[#t.items + 1] = it
+  return it
+end
+function Item:AddTransition(o)
+  local d = o.duration or 24
+  local at = (o.position == "start" and self.start or self:GetEnd()) - math.floor(d / 2)
+  local tr = new_item(self.timeline, self.kind, self.track, o.type, at, d, 0)
+  tr.type = "transition"
+  return tr
+end
+
+function Timeline:GetName() return self.name end
+function Timeline:GetSetting(k) return ({ timelineFrameRate = 30, timelineDropFrameTimecode = "0" })[k] or self.settings[k] end
+function Timeline:SetSetting(k, v) self.settings[k] = v; return true end
+function Timeline:GetStartFrame() return 108000 end
+function Timeline:GetEndFrame() local e = 108000; for _, x in ipairs(self.items) do e = math.max(e, x:GetEnd()) end; return e end
+function Timeline:GetCurrentTimecode() return self.tc end
+function Timeline:SetCurrentTimecode(tc)
+  local h, m, s, f = tc:match("^(%d+):(%d+):(%d+):(%d+)$")
+  if not h or tonumber(h) < 1 then return false end
+  self.tc, self.playhead = tc, ((h * 60 + m) * 60 + s) * 30 + f
+  return true
+end
+function Timeline:GetTrackCount(kind) return self.tracks[kind] or 0 end
+function Timeline:AddTrack(kind) self.tracks[kind] = self.tracks[kind] + 1; return true end
+function Timeline:DeleteTrack(kind) self.tracks[kind] = self.tracks[kind] - 1; return true end
+function Timeline:SetTrackLock(kind, i, v) note("lock", tostring(v)); return true end
+function Timeline:GetItemListInTrack(kind, i)
+  local r = {}
+  for _, x in ipairs(self.items) do if x.kind == kind and x.track == i then r[#r + 1] = x end end
+  return list(r)
+end
+function Timeline:DeleteClips(l) for _, x in ipairs(l) do drop(self.items, x) end; return true end
+function Timeline:SetClipsLinked(l) for _, a in ipairs(l) do for _, b in ipairs(l) do if a ~= b then a.linked[#a.linked + 1] = b end end end; return true end
+function Timeline:AddMarker(f, color, name, text, duration)
+  if self.markers[f] then return false end
+  self.markers[f] = { color = color, name = name, note = text, duration = duration }; return true
+end
+function Timeline:GetMarkers() return self.markers end
+function Timeline:DeleteMarkerAtFrame(f) local had = self.markers[f] ~= nil; self.markers[f] = nil; return had end
+function Timeline:InsertFusionTitleIntoTimeline(name)
+  local it = new_item(self, "video", 1, name, self.playhead, 150, 0)
+  it.tool = setmetatable({ inputs = { Center = { 0.3, 0.7 } } }, Tool)
+  return it
+end
+function Timeline:GetMediaPoolItem() return self.clip end
+function Timeline:GetNormalizeAudioModes() return { [1] = "EBU R128", [2] = "YouTube", __flags = 1 } end
+function Timeline:NormalizeAudioLevel(l, o) note("normalize", o.normalizationMode .. "|" .. tostring(o.setLevelMode)); return true end
+function Timeline:Export(path, kind) touch(path); note("export", kind); return true end
+
+local function add_timeline(name)
+  for _, t in ipairs(project.timelines) do if t.name == name then return nil end end
+  local t = setmetatable({ name = name, items = {}, markers = {}, settings = {}, tracks = { video = 1, audio = 1, subtitle = 0 },
+    tc = "01:00:00:00", playhead = 108000 }, Timeline)
+  t.clip = new_clip(name, 100000, "30", "")
+  t.clip.timeline, t.clip.kind = t, "Timeline"
+  current_folder.clips[#current_folder.clips + 1] = t.clip
+  project.timelines[#project.timelines + 1] = t
+  project.current = t
+  return t
+end
+function Timeline:DuplicateTimeline(name)
+  local t = add_timeline(name)
+  if t then for _, x in ipairs(self.items) do new_item(t, x.kind, x.track, x.name, x.start, x.duration, x.left, x.clip) end end
+  return t
+end
+
+local Pool = class()
+function Pool:GetRootFolder() return root end
+function Pool:GetCurrentFolder() return current_folder end
+function Pool:SetCurrentFolder(f) current_folder = f; return true end
+function Pool:AddSubFolder(parent, name) local f = new_folder(name); parent.subs[#parent.subs + 1] = f; current_folder = f; return f end
+function Pool:ImportMedia(paths)
+  local out = {}
+  for i, p in ipairs(paths) do out[i] = new_clip(p:match("[^\\/]+$"), 60, "30", p); current_folder.clips[#current_folder.clips + 1] = out[i] end
+  return list(out)
+end
+function Pool:ExportMetadata(path, clips) export_csv(path, clips[1].Comments); return true end
+function Pool:CreateEmptyTimeline(name) return add_timeline(name) end
+function Pool:CreateTimelineFromClips(name, clips)
+  local t = add_timeline(name)
+  if t then for _, c in ipairs(clips) do self:AppendToTimeline({ { mediaPoolItem = c, startFrame = 0, endFrame = c.frames } }) end end
+  return t
+end
+function Pool:AppendToTimeline(specs)
+  local t, out = project.current, {}
+  for _, s in ipairs(specs) do
+    local start, track = s.recordFrame or t:GetEndFrame(), s.trackIndex or 1
+    local duration = math.floor((s.endFrame - s.startFrame) * 30 / tonumber(s.mediaPoolItem.fps) + 0.5)
+    local made = {}
+    for i, kind in ipairs({ "video", "audio" }) do
+      if not s.mediaType or s.mediaType == i then
+        if track > t.tracks[kind] then return list(out) end
+        made[#made + 1] = new_item(t, kind, track, s.mediaPoolItem.name, start, duration, s.startFrame, s.mediaPoolItem)
+      end
+    end
+    if #made > 1 then t:SetClipsLinked(made) end
+    for _, x in ipairs(made) do out[#out + 1] = x end
+  end
+  return list(out)
+end
+function Pool:DeleteTimelines(l) for _, t in ipairs(l) do drop(project.timelines, t); drop(root.clips, t.clip) end; return true end
+
+local pool = setmetatable({}, Pool)
+function project:GetName() return self.name end
+function project:GetMediaPool() return pool end
+function project:GetCurrentTimeline() return self.current end
+function project:SetCurrentTimeline(t) self.current = t; return true end
+function project:GetTimelineCount() return #self.timelines end
+function project:GetTimelineByIndex(i) return self.timelines[i] end
+function project:RefreshLUTList() return true end
+function project:ExportCurrentFrameAsStill(path) touch(path); return true end
+function project:GetRenderPresetList() return list({ "H.264 Master" }) end
+function project:LoadRenderPreset(p) return p == "H.264 Master" end
+function project:SetRenderSettings(s) note("render_dir", s.TargetDir); return true end
+function project:AddRenderJob() self.jobs[#self.jobs + 1] = { JobId = uid("job") }; return self.jobs[#self.jobs].JobId end
+function project:GetRenderJobList() return list(self.jobs) end
+function project:GetRenderJobStatus() return { JobStatus = "Ready" } end
+function project:StartRendering() note("render", "started"); return true end
+function project:IsRenderingInProgress() return false end
+
+local manager = { GetCurrentProject = function() return project end, SaveProject = function() note("saved", 1); return true end }
+resolve = { EXPORT_OTIO = "otio", EXPORT_FCPXML_1_10 = "fcpxml", EXPORT_EDL = "edl", EXPORT_AAF = "aaf", EXPORT_DRT = "drt",
+  EXPORT_NONE = "none", EXPORT_AAF_NEW = "new", NORMALIZE_AUDIO_SET_LEVEL_RELATIVE = "relative",
+  NORMALIZE_AUDIO_SET_LEVEL_INDEPENDENT = "independent",
+  GetProjectManager = function() return manager end,
+  GetMediaStorage = function() return { AddItemListToMediaPool = function(_, paths) return pool:ImportMedia(paths) end } end,
+  GetVersionString = function() return "fake" end, GetCurrentPage = function() return "edit" end,
+  OpenPage = function(_, p) note("page", p); return true end }
+add_timeline("Main")

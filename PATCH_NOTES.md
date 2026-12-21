@@ -1,5 +1,36 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Bridge and batch safety (2026-12-21)
+
+Each fix below has an isolated test. On Resolve 21.1.0.17 free (Windows), `tests/live_resolve.py` passed 23 of 23, and
+these fixes were also checked live: batch preview and failed-batch report, mixed frame rates, three processes sharing
+the bridge, `export_frame`, the lone marker, title `x`, and the preset list. **Fake Resolve only:** a refused delete or
+failed rebuild during a move, a failed `SavePrefs`, and everything on 21.2.
+The running bridge changes only after the new `resolve_bridge.lua` is copied (`setup.ps1` does it) and restarted.
+
+- `edit__batch` without `confirm` really ran steps whose tool has no preview (`set_enabled`, `set_fades`, `set_audio`,
+  `add_transition`, `add_markers`...), and a `confirm` inside a step was honoured. Previews no longer change anything.
+- A batch step that raised an error hid which steps had been applied and the backup's name. Both are now reported.
+- Move and trim reported success, leaving a duplicate, if Resolve refused to delete the original. They now check the
+  timeline. If a rebuild also fails, the result names the backup and keeps the staged copies.
+- `place_clips` measured clips in source frames, so it could miss an overlap when the clip's frame rate is lower than
+  the timeline's.
+- Two MCP clients could overwrite or delete each other's request. A file lock (`bridge.lock`) now makes them take turns.
+- One failed `SavePrefs` ended the whole bridge on 21.1. Replies are now tried three times, then logged.
+- A timeout says the edit may still finish. Edits that raise an error are now in the audit log.
+- If a child server crashes, the call fails at once instead of after 30 minutes, and the next call restarts it. The
+  failed request is never sent again.
+- Non-English names were garbled when Python ran without `-X utf8`, which included every `legacy__` call.
+- Silence at the very start of a file shifted all the detected intervals.
+- A failed `export_srt` left an empty file that blocked the retry.
+- `export_frame` returned the current frame when the playhead couldn't move to the requested time, and a black one for a
+  time past the end of the timeline, which real Resolve accepts. Both are now errors.
+- `detect_silence` reported "no silence" for a file with no audio. It is now an error.
+- Text+ `x` alone was ignored, and `y` alone reset `x` to the centre. The axis you leave out is now kept.
+- `list_markers` lost the frame number of a lone marker at frame 1; preset lists carried Resolve's internal `__flags`.
+- The transcription tool said no model is downloaded automatically. `faster-whisper` downloads one on first use, so the
+  description now says so.
+
 ## Stage-two audit (2026-11-11)
 
 Found and fixed, each confirmed in a real Resolve 21.1 (free) on a scratch timeline:

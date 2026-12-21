@@ -37,7 +37,7 @@ Blackmagic limits outside control of Resolve to Studio. On free, the server dete
 Open a normal PowerShell window (not one inside another app) where you want to keep the project:
 
 ```powershell
-git clone https://github.com/Anujpal-15th/davinci-resolve-mcp.git Resolve-Creative-Editor
+git clone https://github.com/Anujpal-15th/resolve-creative-editor-mcp.git Resolve-Creative-Editor
 cd Resolve-Creative-Editor
 ```
 
@@ -56,7 +56,7 @@ installed, and finishes with a health check. Until you start the bridge, that ch
 |---|---|
 | `.\setup.ps1 -Lite` | Free Resolve and you want a small, quick install without the upstream engine |
 | `.\setup.ps1 -Studio` | You have Studio |
-| `.\setup.ps1 -WithTranscription` | You want captions from speech (installs `faster-whisper`) |
+| `.\setup.ps1 -WithTranscription` | You want captions from speech (installs `faster-whisper`, which downloads a model on first use) |
 | `.\setup.ps1 -NoRegister` | You'd rather register the server yourself |
 
 **Claude Desktop** or other clients: add this to the MCP config (Settings > Developer > Edit Config), with your path:
@@ -74,6 +74,12 @@ installed, and finishes with a health check. Until you start the bridge, that ch
 
 Register only this one server, and remove any other Resolve MCP server so two tools don't edit the same timeline.
 Restart your client after setup.
+
+**ChatGPT:** not tested with this project. This server speaks MCP over local stdio only, while OpenAI's
+[custom MCP guide](https://developers.openai.com/api/docs/guides/custom-mcp-server) lists SSE and streaming HTTP for
+ChatGPT on the web, so you can't add it there directly. OpenAI documents a
+[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that can forward to a stdio
+command, but that would let a remote service edit your project, and this project doesn't set it up.
 
 ### 3. Start the bridge
 
@@ -123,7 +129,8 @@ Claude makes a backup copy of the timeline before every move or trim, and asks b
 ## What works
 
 **Live-tested** means it ran against real DaVinci Resolve 21.1.0.17 free on Windows (`tests/live_resolve.py`, 23
-checks, all passing). **Automated** means it is covered by tests with a fake Resolve, which prove the logic but not
+checks, all passing on 2026-12-21). [PATCH_NOTES.md](PATCH_NOTES.md) says which newer fixes were checked live.
+**Automated** means it is covered by tests with a fake Resolve, which prove the logic but not
 Resolve's behaviour.
 
 | Area | Tool | Free 21.1 | Studio |
@@ -166,7 +173,12 @@ Resolve's behaviour.
 - Every result says whether Resolve's read-back matched (`verification: passed`) or not.
 - `legacy__delete_items` and `legacy__start_render` need `confirm=true`.
 - Every change is logged in `%USERPROFILE%\resolve-claude-bridge\audit.jsonl` (`edit__audit_log`).
+- `edit__batch` previews a step only if its tool has a preview. Other steps are listed with their arguments, not run.
+- Several clients can share one bridge: requests wait their turn, so they can't overwrite each other. That protects
+  single requests, not whole edits, so don't edit one timeline from two chats at once.
 - Studio-only features are never called on free, because they open a dialog that blocks Resolve.
+- **Keep `%USERPROFILE%\resolve-claude-bridge` private.** MCP clients can only ask for listed operations, but Resolve
+  runs the Lua files in that folder, so anyone who can write there can run code in Resolve. Don't share or sync it.
 
 ## Recovery
 
@@ -183,6 +195,8 @@ Resolve's behaviour.
 | Problem | Fix |
 |---|---|
 | `Bridge not running` | Repeat [step 3](#3-start-the-bridge). The bridge stops when Resolve closes. |
+| `Another session is using the Resolve bridge` | Another MCP client is mid-request. Wait for it, or close that client. |
+| `Resolve did not answer ... may still finish it` | Look at the timeline before retrying, or the edit may happen twice. |
 | `SCRIPTING_UNAVAILABLE` from `resolve__` tools | On free, use `edit__` tools. On Studio, set External scripting to Local and restart Resolve. |
 | `resolve_bridge` does nothing from the Scripts menu | Use the Console line in step 3. |
 | `dofile` says the file isn't found | Run `.\setup.ps1` again from a normal PowerShell window. |
@@ -205,7 +219,7 @@ Claude ──> unified_server.py ─┬─> resolve__  upstream engine ───
 Free Resolve only runs scripts from inside the app, so `resolve_bridge.lua` runs in Resolve's Console and carries
 out a fixed list of operations (there is no "run any code" tool). Requests travel as `request.lua` in
 `%USERPROFILE%\resolve-claude-bridge`; Resolve's Lua can't write files, so replies come back through Resolve's own
-`Fusion.prefs`. No network port is opened. `edit__` tools combine bridge calls with checks, previews and read-back.
+`Fusion.prefs` (21.1 and older) or `reply.csv` (21.2 and newer). No network port is opened. `edit__` tools combine bridge calls with checks, previews and read-back.
 
 Optional environment variables: `RESOLVE_MCP_REPO`, `RESOLVE_MCP_PYTHON`, `RESOLVE_MCP_SERVER`, `RESOLVE_BRIDGE_DIR`,
 `RCE_UPSTREAM_TOOLS` (`auto`, `all` or `offline`), `FFMPEG`, `FFPROBE`.
@@ -215,10 +229,14 @@ Optional environment variables: `RESOLVE_MCP_REPO`, `RESOLVE_MCP_PYTHON`, `RESOL
 **Automated** (no Resolve needed):
 
 ```powershell
-python -m unittest discover -s tests -v
 python -m pip install lupa
+python -m unittest discover -s tests -v
 python test_smoke.py
 ```
+
+These run every `edit__` and `legacy__` tool through the real Lua bridge and a fake Resolve, over both the 21.1 and
+21.2 reply paths, and the `media__` tools on small files made with FFmpeg. Tests that need `lupa` or FFmpeg are skipped
+if it's missing. Transcription uses a fake model. A pass shows our code is consistent, not that Resolve agrees.
 
 **Live** (needs Resolve open with a project and the bridge running; works only on a new `_RCE_LIVE_` scratch
 timeline, checks your current timeline is unchanged, then deletes the scratch timeline):

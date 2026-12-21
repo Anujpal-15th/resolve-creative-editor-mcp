@@ -40,7 +40,13 @@ prefs = os.path.join(tmp, "Fusion.prefs")
 data = {}
 
 
+fail_saves = [0]  # how many SavePrefs calls should raise
+
+
 def save_prefs(*_):  # mimic Fusion: writes every SetData value into the prefs file
+    if fail_saves[0]:
+        fail_saves[0] -= 1
+        raise OSError("Fusion.prefs is locked")
     with open(prefs, "w", encoding="utf-8") as f:
         f.write("{\n" + "".join(f'  {k} = "{v}",\n' for k, v in data.items() if v is not None) + "}\n")
 
@@ -106,6 +112,11 @@ r = rpc(6, "tools/call", {"name": "set_item_properties", "arguments": {"item_id"
 assert r["isError"] and "not allowed" in text(r), r
 r = rpc(8,"tools/call", {"name": "add_marker", "arguments": {"frame": 5}})
 assert r["isError"] and "No current timeline" in text(r), r
+
+# A reply that can't be written once must not end the bridge.
+fail_saves[0] = 1
+r = rpc(12, "tools/call", {"name": "get_state"})
+assert not r.get("isError") and json.loads(text(r))["resolve"] == "21.1-fake", r
 
 data["claude_bridge_inst"] = "other"  # a newer run took over: stops the Lua loop
 time.sleep(0.5)

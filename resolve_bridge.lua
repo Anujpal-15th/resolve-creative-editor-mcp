@@ -3,7 +3,9 @@
 --   Resolve 21.1 and older:  dofile(os.getenv("USERPROFILE").."\\resolve-claude-bridge\\resolve_bridge.lua")
 -- mcp_server.py writes request.lua into %USERPROFILE%\resolve-claude-bridge\;
 -- this loop runs it against a fixed allowlist of Resolve operations.
--- No arbitrary code execution. Run it again to restart; the old loop stops by itself.
+-- MCP callers can only name an operation from that list. The folder itself is trusted, though: request.lua and this
+-- script are Lua files that Resolve runs, so anyone who can write there can run code in Resolve. Keep it private.
+-- Run it again to restart; the old loop stops by itself.
 --
 -- Two transports, picked at run time from what this Resolve build still allows:
 -- * 21.1 and older: requests are read with loadfile; the reply is stored as
@@ -75,18 +77,25 @@ end
 local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 local function reply(id, payload)
   local value = id .. ":" .. (payload and hex(payload) or "")
-  if USE_PREFS then
-    fu:SetData("claude_bridge_res", value)
-    fu:SavePrefs()
-    return
-  end
-  local ok, err = pcall(function()
+  local function write()
+    if USE_PREFS then
+      fu:SetData("claude_bridge_res", value)
+      fu:SavePrefs()
+      return
+    end
     local mp, clip, why = token_clip()
     if not clip then error(why, 0) end
     if not clip:SetMetadata("Comments", value) then error("could not write the reply into the token clip", 0) end
     if not mp:ExportMetadata(REPLY_CSV, { clip }) then error("could not export " .. REPLY_CSV, 0) end
-  end)
-  if not ok then log("reply failed: " .. tostring(err)) end
+  end
+  -- An error here must not end the bridge. Files can be briefly locked on Windows, so try again before giving up.
+  local ok, err
+  for _ = 1, 3 do
+    ok, err = pcall(write)
+    if ok then return end
+    if bmd and bmd.wait then bmd.wait(0.2) end
+  end
+  log("reply failed: " .. tostring(err))
 end
 
 local function main()
@@ -235,6 +244,13 @@ local function each(t)
   if type(t) == "table" then for k in pairs(t) do if type(k) == "number" then keys[#keys + 1] = k end end end
   table.sort(keys)
   for _, k in ipairs(keys) do r[#r + 1] = t[k] end
+  return r
+end
+
+-- Markers keyed by frame. String keys, or JSON would turn a lone marker at frame 1 into a list and lose its frame.
+local function by_frame(t)
+  local r = {}
+  for k, v in pairs(t or {}) do if type(k) == "number" then r[string.format("%d", k)] = v end end
   return r
 end
 
@@ -534,7 +550,11 @@ local function apply_text_style(tool, a)
   if a.font then tool:SetInput("Font", a.font) end
   if a.style then tool:SetInput("Style", a.style) end
   if a.size then tool:SetInput("Size", a.size) end
-  if a.y then tool:SetInput("Center", { a.x or 0.5, a.y }) end
+  if a.x or a.y then  -- keep the axis that wasn't given
+    local ok, now = pcall(function() return tool:GetInput("Center") end)
+    if not ok or type(now) ~= "table" then now = {} end
+    tool:SetInput("Center", { a.x or now[1] or 0.5, a.y or now[2] or 0.5 })
+  end
   local keys = {}
   for k, v in pairs(a.inputs or {}) do
     if type(k) == "string" and k:match("^%a+%d?$") and type(v) == "number" then keys[#keys + 1] = k end
@@ -608,14 +628,28 @@ function OPS.add_marker(a)
   return { ok = tl():AddMarker(a.frame, a.color or "Blue", a.name or "", a.note or "", a.duration or 1, "") and true or false }
 end
 
-function OPS.list_markers() return tl():GetMarkers() or {} end
+function OPS.list_markers() return by_frame(tl():GetMarkers()) end
 
 function OPS.delete_marker(a) return { ok = tl():DeleteMarkerAtFrame(a.frame) and true or false } end
 
 function OPS.goto_timecode(a) return { ok = tl():SetCurrentTimecode(a.timecode) and true or false } end
 
 function OPS.export_frame(a)
-  if a.timecode then tl():SetCurrentTimecode(a.timecode) end
+  if a.timecode then  -- or we'd show the wrong frame as if it were right
+    local t = tl()
+    if not t:SetCurrentTimecode(a.timecode) then error("could not move the playhead to " .. a.timecode, 0) end
+    -- Resolve accepts times past the end and shows black.
+    local h, m, s, f = tostring(t:GetCurrentTimecode()):match("(%d+)%D(%d+)%D(%d+)%D(%d+)")
+    local base = math.floor((tonumber(t:GetSetting("timelineFrameRate")) or 0) + 0.5)
+    if h and base > 0 then
+      local minutes = h * 60 + m
+      local frame = (minutes * 60 + s) * base + f
+      if tostring(t:GetSetting("timelineDropFrameTimecode")) == "1" then
+        frame = frame - math.floor(base / 15 + 0.5) * (minutes - math.floor(minutes / 10))
+      end
+      if frame >= t:GetEndFrame() then error(a.timecode .. " is past the end of the timeline", 0) end
+    end
+  end
   local path = DIR .. "frame.png"
   if not proj():ExportCurrentFrameAsStill(path) then
     error("ExportCurrentFrameAsStill failed (try the Edit or Color page)", 0)
@@ -630,7 +664,7 @@ end
 
 function OPS.save_project() return { ok = resolve:GetProjectManager():SaveProject() and true or false } end
 
-function OPS.list_render_presets() return proj():GetRenderPresetList() or {} end
+function OPS.list_render_presets() return each(proj():GetRenderPresetList()) end
 
 function OPS.queue_render(a)
   local p = proj()
@@ -705,7 +739,7 @@ local function item_detail(it)
   return { id = it:GetUniqueId(), name = it:GetName(), type = try(it, "GetType"), media_id = mp and try(mp, "GetMediaId"),
            properties = try(it, "GetProperty"), speed = try(it, "GetSpeed"), fades = try(it, "GetFades"),
            enabled = try(it, "GetClipEnabled"), color = try(it, "GetClipColor"), flags = each(try(it, "GetFlagList")),
-           markers = try(it, "GetMarkers"), fusion_comps = try(it, "GetFusionCompCount"), takes = try(it, "GetTakesCount"),
+           markers = by_frame(try(it, "GetMarkers")), fusion_comps = try(it, "GetFusionCompCount"), takes = try(it, "GetTakesCount"),
            source_start = try(it, "GetSourceStartFrame"), source_end = try(it, "GetSourceEndFrame"), linked = linked }
 end
 

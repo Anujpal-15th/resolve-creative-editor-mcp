@@ -4,6 +4,7 @@ Transport: request.lua in %USERPROFILE%\\resolve-claude-bridge. Replies come bac
 (Resolve 21.1 and older) or through reply.csv, a metadata export of the bridge's token clip (Resolve 21.2+).
 """
 import base64
+import contextlib
 import csv
 import json
 import os
@@ -15,6 +16,11 @@ import time
 import uuid
 import struct
 import zlib
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 # Not under AppData: the Claude desktop app is MSIX-packaged and its AppData\Local writes are redirected
 # into its private package folder, invisible to Resolve.
@@ -100,7 +106,7 @@ TOOLS = [
       {"path": S, "sample_rate": I}, ["path"]),
     T("detect_silence", "Detect silence intervals in an audio/video file using FFmpeg. Thresholds are configurable.",
       {"path": S, "noise_db": {"type": "number"}, "min_duration": {"type": "number"}}, ["path"]),
-    T("transcribe_audio", "Optional local transcription using faster-whisper. Install faster-whisper separately; no model is downloaded automatically.",
+    T("transcribe_audio", "Optional local transcription using faster-whisper. Install faster-whisper separately. It downloads each model from the internet the first time that model is used.",
       {"path": S, "model": {"type": "string", "enum": ["tiny", "base", "small"]},
        "language": S}, ["path"]),
     T("make_contact_sheet", "Create a visual contact sheet from a video so the editor can review many shots at once.",
@@ -174,7 +180,55 @@ def lua_long_string(s):
     return "[" + "=" * n + "[" + s + "]" + "=" * n + "]"
 
 
+@contextlib.contextmanager
+def _bridge_lock(wait):
+    """One request at a time across every process sharing DIR: the bridge has a single request and reply slot.
+
+    An OS file lock, so it is released even if the holder is killed. bridge.lock itself is never deleted.
+    """
+    fd = os.open(os.path.join(DIR, "bridge.lock"), os.O_RDWR | os.O_CREAT)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                if os.name == "nt":
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise ConnectionError("Another session is using the Resolve bridge; this request was not sent. "
+                                          "Wait for it to finish, or close the other MCP client.") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _retry_locked(action, *paths):
+    """Windows refuses to replace or remove a file while Resolve has it open for reading; that lasts milliseconds."""
+    for attempt in range(20):
+        try:
+            return action(*paths)
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
 def call_bridge(op, args, timeout=120, ack_timeout=15):  # Resolve can stall a few seconds (e.g. LUT rescans)
+    with _bridge_lock(ack_timeout):
+        return _exchange(op, args, timeout, ack_timeout)
+
+
+def _exchange(op, args, timeout, ack_timeout):
     req_path = os.path.join(DIR, "request.lua")
     rid = uuid.uuid4().hex
     ensure_token_png()
@@ -185,7 +239,7 @@ def call_bridge(op, args, timeout=120, ack_timeout=15):  # Resolve can stall a f
         f.write("local s = " + body + "\n"
                 "if fusion and fusion.SetData then fusion:SetData(\"claude_bridge_req\", s) end\n"
                 "return s\n")
-    os.replace(req_path + ".tmp", req_path)
+    _retry_locked(os.replace, req_path + ".tmp", req_path)
     try:
         start, acked = time.time(), False
         while time.time() - start < timeout:
@@ -200,10 +254,11 @@ def call_bridge(op, args, timeout=120, ack_timeout=15):  # Resolve can stall a f
             if not acked and time.time() - start > ack_timeout:
                 raise ConnectionError(NOT_RUNNING)
             time.sleep(0.05)
-        raise TimeoutError(f"Resolve did not answer {op} within {timeout}s")
+        raise TimeoutError(f"Resolve did not answer {op} within {timeout}s. It had received the request, so it may still "
+                           "finish it: check the timeline before retrying.")
     finally:
         try:
-            os.remove(req_path)
+            _retry_locked(os.remove, req_path)
         except OSError:
             pass
 
@@ -235,6 +290,11 @@ def _run_media_command(cmd, timeout=300):
         detail = (proc.stderr or proc.stdout or "unknown FFmpeg error")[-4000:]
         raise RuntimeError(detail)
     return proc
+
+
+def silence_starts(log):
+    """FFmpeg prints a slightly negative start (even -2.1e-05) when a file opens with silence."""
+    return [max(0.0, float(x)) for x in re.findall(r"silence_start: (-?[\d.]+(?:e[-+]?\d+)?)", log)]
 
 
 def run_media_tool(name, args):
@@ -272,13 +332,14 @@ def run_media_tool(name, args):
         duration = float(args.get("min_duration", 0.35))
         if not -90 <= noise <= 0 or not 0.05 <= duration <= 10:
             raise ValueError("noise_db must be -90..0 and min_duration must be 0.05..10 seconds")
-        proc = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-i", source,
+        # -map makes a file without audio an error; otherwise it would look like a file without silence.
+        proc = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-i", source, "-map", "0:a:0",
                                "-af", f"silencedetect=noise={noise}dB:d={duration}", "-f", "null", "-"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or "FFmpeg silence detection failed")[-4000:])
         log = proc.stderr or ""
-        starts = [float(x) for x in re.findall(r"silence_start: ([0-9.]+)", log)]
+        starts = silence_starts(log)
         ends = [float(x) for x in re.findall(r"silence_end: ([0-9.]+)", log)]
         intervals = []
         for i, start in enumerate(starts):
@@ -384,7 +445,14 @@ def handle(msg):
     raise LookupError(m)
 
 
+def use_utf8_stdio():
+    """MCP stdio is UTF-8, but Windows Python defaults pipes to the ANSI code page unless run with -X utf8."""
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main():
+    use_utf8_stdio()
     for line in sys.stdin:
         if not line.strip():
             continue
