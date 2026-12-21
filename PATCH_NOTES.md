@@ -2,10 +2,11 @@
 
 ## Bridge and batch safety (2026-12-21)
 
-Each fix below has an isolated test. On Resolve 21.1.0.17 free (Windows), `tests/live_resolve.py` passed 23 of 23, and
-these fixes were also checked live: batch preview and failed-batch report, mixed frame rates, three processes sharing
-the bridge, `export_frame`, the lone marker, title `x`, and the preset list. **Fake Resolve only:** a refused delete or
-failed rebuild during a move, a failed `SavePrefs`, and everything on 21.2.
+Each fix below has an isolated test. On Resolve 21.1.0.17 free (Windows), `tests/live_resolve.py` passed 23 of 23, last
+run on 2026-12-22 on commit `e34c439`. These fixes were also checked live: batch preview (including audio markers) and
+failed-batch report, mixed frame rates, three processes sharing the bridge, waiting for another client's slow request,
+`export_frame` without drop frame, the lone marker, title `x`, and the preset list. **Fake Resolve only:** `export_frame`
+on drop-frame timelines, a refused delete or failed rebuild during a move, a failed `SavePrefs`, and everything on 21.2.
 The running bridge changes only after the new `resolve_bridge.lua` is copied (`setup.ps1` does it) and restarted.
 
 - `edit__batch` without `confirm` really ran steps whose tool has no preview (`set_enabled`, `set_fades`, `set_audio`,

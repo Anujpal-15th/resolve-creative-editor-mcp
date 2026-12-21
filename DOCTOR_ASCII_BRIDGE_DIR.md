@@ -70,5 +70,5 @@ present so the Lua-bridge integration tests and real-FFmpeg tests ran rather tha
 
 This diagnostic and the workaround above have not been tried with a real non-ASCII Windows username or in real
 Resolve. For the connector as a whole, `tests/live_resolve.py` passed 23 of 23 on Resolve 21.1.0.17 free on
-2026-12-21, on the first version of the PR #4 fixes. It has not been rerun since the later changes; see
-`PATCH_NOTES.md`. The 8.3-short-path fix itself (as opposed to this diagnostic) is not implemented.
+2026-12-22, on commit `e34c439`, but it doesn't cover this diagnostic. `PATCH_NOTES.md` lists what was and wasn't
+checked live. The 8.3-short-path fix itself (as opposed to this diagnostic) is not implemented.
