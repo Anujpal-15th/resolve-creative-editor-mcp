@@ -341,8 +341,18 @@ def _collides(kind, track, start, end, ignore=()):
     return None
 
 
+def _timeline_frames(clip, source_frames, fps):
+    """Length on the timeline. Resolve keeps real time when rates differ; 23.976 against 24 counts as equal."""
+    try:
+        clip_fps = round(float(parse_fps(clip.get("fps"))))
+    except ValueError:  # stills and some audio report no rate
+        clip_fps = 0
+    return math.ceil(Fraction(source_frames * round(float(fps)), clip_fps)) if clip_fps else source_frames
+
+
 def place_clips(a):
     plan, warnings = [], []
+    fps, _, _ = _clock()
     for spec in a["clips"]:
         clip = _clip(spec["clip"])
         first = spec.get("start_frame") or 0
@@ -351,18 +361,19 @@ def place_clips(a):
         if last <= first:
             return _blocked(f"{clip['name']}: end_frame must be greater than start_frame")
         kinds = {1: ["video"], 2: ["audio"]}.get(spec.get("media_type"), ["video", "audio"])
+        length = _timeline_frames(clip, last - first, fps)
         for kind in kinds:
-            hit = _collides(kind, track, record, record + last - first)
+            hit = _collides(kind, track, record, record + length)
             if hit:
                 return _blocked(f"{clip['name']} would overwrite {hit['name']} on {kind[0].upper()}{track} at {_tc(hit['start'])}")
             for p in plan:  # clips in the same request must not overlap each other either
                 p_kinds = {1: ["video"], 2: ["audio"]}.get(p["media_type"], ["video", "audio"])
-                if (kind in p_kinds and p["track_index"] == track and p["record_frame"] < record + last - first
+                if (kind in p_kinds and p["track_index"] == track and p["record_frame"] < record + length
                         and record < p["record_frame"] + p["frames"]):
                     return _blocked(f"{clip['name']} overlaps {p['name']} in this same request at {_tc(record)}")
         plan.append({"clip": clip["id"], "name": clip["name"], "start_frame": first, "end_frame": last,
                      "record_frame": record, "track_index": track, "media_type": spec.get("media_type"),
-                     "at": _tc(record), "frames": last - first})
+                     "at": _tc(record), "frames": length})
     if not a.get("confirm"):
         return _preview(plan, warnings)
     _b("append_clips", clips=[{k: p[k] for k in ("clip", "start_frame", "end_frame", "record_frame", "track_index",
@@ -468,27 +479,46 @@ def _replace(plan, backup=True):
         cleanup()
         return _op("failed", reason=f"nothing changed: {exc}", snapshot=snapshot)
 
-    _b("delete_items", item_ids=[p["item"]["id"] for p in plan])
-    invalidate()
+    refused = "Resolve refused to remove the original"
     try:
+        _b("delete_items", item_ids=[p["item"]["id"] for p in plan])
+    except RuntimeError as exc:
+        refused = str(exc)
+    invalidate()
+    present = {x["id"] for x in _items()}  # trust the timeline, not the return value
+    kept = [p for p in plan if p["item"]["id"] in present]
+    if len(kept) == len(plan):
+        cleanup()
+        return _op("failed", reason=f"nothing changed: {refused}", snapshot=snapshot)
+    try:
+        if kept:
+            raise RuntimeError("Resolve removed only some of the linked items")
         for p in plan:
             kind = p["item"]["track_type"]
             n = _append_one(p["media_id"], kind, p["first"], p["last"], p["record"], p["track"])
             _b("copy_settings", from_id=p["staged"]["id"], to_id=n["id"], kind=kind, marker_shift=0)
             done.append((p, n))
     except Exception as exc:
-        for p, n in done:
-            _b("delete_items", item_ids=[n["id"]])
-        restored = []
-        for p in plan:
-            item = p["item"]
-            r = _append_one(p["media_id"], item["track_type"], item["source_start"],
-                            item["source_start"] + item["duration"], item["start"], item["track"])
-            _b("copy_settings", from_id=p["staged"]["id"], to_id=r["id"], kind=item["track_type"],
-               marker_shift=p["first"] - item["source_start"])
-            restored.append(r["id"])
-        if len(restored) > 1:
-            _b("link_items", item_ids=restored)
+        try:
+            for p, n in done:
+                _b("delete_items", item_ids=[n["id"]])
+            restored = [p["item"]["id"] for p in kept]
+            for p in plan:
+                if p in kept:
+                    continue
+                item = p["item"]
+                r = _append_one(p["media_id"], item["track_type"], item["source_start"],
+                                item["source_start"] + item["duration"], item["start"], item["track"])
+                _b("copy_settings", from_id=p["staged"]["id"], to_id=r["id"], kind=item["track_type"],
+                   marker_shift=p["first"] - item["source_start"])
+                restored.append(r["id"])
+            if len(restored) > 1:
+                _b("link_items", item_ids=restored)
+        except Exception as again:  # no cleanup: the staged copies may be all that is left of the clip
+            return _op("failed", reason=f"swap failed ({exc}) and rebuilding the original failed too ({again})",
+                       snapshot=snapshot, warnings=[
+                           "the timeline is incomplete: press Ctrl+Z in Resolve or use the backup timeline",
+                           f"copies with the clip settings are on temporary tracks {staging}"])
         cleanup()
         return _op("failed", reason=f"swap failed ({exc}); the original was rebuilt with its settings",
                    snapshot=snapshot, warnings=["keyframes on the original are lost"])
@@ -801,8 +831,9 @@ def _output(a, suffix):
 
 def export_srt(a):
     output = _output(a, ".srt")
+    text = to_srt(_segments(a))  # before opening, so a failed transcription leaves no empty file behind
     with open(output, "w", encoding="utf-8") as f:
-        f.write(to_srt(_segments(a)))
+        f.write(text)
     return _op("success", True, {"file_written": output}, output=output)
 
 
@@ -820,7 +851,7 @@ def parse_qc(log):
         return float(hits[-1]) if hits else None
     black = [[float(a), float(b)] for a, b in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", log)]
     freeze = [float(x) for x in re.findall(r"freeze_start: ([\d.]+)", log)]
-    silence = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", log)]
+    silence = M.silence_starts(log)
     return {"integrated_lufs": last(r"I:\s+(-?[\d.]+) LUFS"), "loudness_range_lu": last(r"LRA:\s+([\d.]+) LU"),
             "true_peak_dbfs": last(r"Peak:\s+(-?[\d.]+) dBFS"), "black_segments": black[:20],
             "frozen_at_seconds": freeze[:20], "silence_at_seconds": silence[:20]}
@@ -860,7 +891,15 @@ def doctor(a=None):
         whisper = False
     report = {"python": os.sys.version.split()[0], "ffmpeg": bool(shutil.which("ffmpeg") or os.environ.get("FFMPEG")),
               "ffprobe": bool(shutil.which("ffprobe") or os.environ.get("FFPROBE")), "faster_whisper": whisper,
-              "bridge_folder": M.DIR}
+              "bridge_folder": M.DIR, "bridge_dir_ascii_safe": M.DIR.isascii()}
+    if not report["bridge_dir_ascii_safe"]:
+        # Resolve's embedded Lua os.getenv("USERPROFILE") is not guaranteed to read a non-ASCII profile
+        # path the same way Python does, so the bridge can silently never connect. See
+        # CONNECTOR_PROMPTS.txt finding P0-2.
+        report["warning"] = ("bridge folder path has non-ASCII characters; Resolve's Lua console may read "
+                             "%USERPROFILE% differently and never find this folder. If the bridge never "
+                             "connects, set RESOLVE_BRIDGE_DIR to an ASCII-only path, and set the matching "
+                             "BRIDGE_DIR before the Console line in README step 3.")
     try:
         res = M.call_bridge("get_state", {}, timeout=6, ack_timeout=4)
         report["bridge"] = "connected" if res.get("ok") else res.get("error")
@@ -870,18 +909,30 @@ def doctor(a=None):
     return report
 
 
+def _preview_step(tool, args):
+    """Only tools that take confirm or dry_run have a preview; calling any other writing tool would really do it."""
+    if tool in DRY_RUN:
+        args = {**args, "dry_run": True}
+    if tool in DRY_RUN or tool in READ_ONLY or tool in CONFIRMED:
+        return run(tool, {k: v for k, v in args.items() if k != "confirm"})
+    return {"will_run_with": args}
+
+
 def batch(a):
     ops = a["operations"]
     unknown = [o.get("tool") for o in ops if o.get("tool") not in HANDLERS or o.get("tool") == "batch"]
     if unknown:
         return _blocked(f"unknown or nested tools: {unknown}")
     if not a.get("confirm"):
-        return _preview([{"tool": o["tool"], "preview": run(o["tool"], dict(o.get("args") or {}))} for o in ops])
+        return _preview([{"tool": o["tool"], "preview": _preview_step(o["tool"], o.get("args") or {})} for o in ops])
     snapshot = snapshot_timeline({"label": "before batch"}).get("snapshot")
     results = []
     for o in ops:
         args = dict(o.get("args") or {}, confirm=True, backup=False)
-        r = run(o["tool"], args)
+        try:
+            r = run(o["tool"], args)
+        except Exception as exc:  # earlier steps are already applied, so report them and the backup
+            r = _op("failed", reason=f"{type(exc).__name__}: {exc}")
         status = r.get("_operation", {}).get("status", "success")
         results.append({"tool": o["tool"], "status": status, "reason": r.get("reason")})
         if status in ("failed", "blocked"):
@@ -898,13 +949,22 @@ HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_ran
             "add_audio_markers": add_audio_markers, "add_captions": add_captions, "export_srt": export_srt,
             "export_timeline": export_timeline, "qc_file": qc_file, "batch": batch, "audit_log": audit_log}
 READ_ONLY = {"doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file"}
+CONFIRMED = {t["name"] for t in TOOLS if "confirm" in t["inputSchema"]["properties"]}
+DRY_RUN = {t["name"] for t in TOOLS if "dry_run" in t["inputSchema"]["properties"]}
 
 
 def run(name, args):
     expected = None
     if name not in READ_ONLY and args.get("confirm"):
         expected = _b("get_state").get("timeline")  # catch Resolve switching timelines under us mid-edit
-    result = HANDLERS[name](args)
+    try:
+        result = HANDLERS[name](args)
+    except Exception:
+        invalidate()  # the edit may have partly happened
+        previewing = args.get("dry_run") if name in DRY_RUN else False
+        if name not in READ_ONLY and not previewing and (args.get("confirm") or name not in CONFIRMED):
+            log_audit("edit__" + name, args, "failed")
+        raise
     if expected and isinstance(result, dict):
         now = _b("get_state").get("timeline")
         if now != expected:

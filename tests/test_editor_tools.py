@@ -78,6 +78,10 @@ class FakeResolve:
             r = list(self.timelines)
         elif op == "add_markers":
             r = {"added": len(args["markers"])}
+        elif op == "set_enabled":
+            for i in args["item_ids"]:
+                self.settings[i]["enabled"] = args["enabled"]
+            r = {"changed": len(args["item_ids"])}
         elif op == "add_title_cards":
             r = {"placed": [item(f"t{i}", c["record_frame"], c["frames"], name="Text+") for i, c in enumerate(args["cards"])]}
         return {"ok": True, "result": r}
@@ -185,6 +189,30 @@ class Replace(Base):
         self.assertEqual([(x["start"], x["source_start"], x["duration"]) for x in back], [(1000, 5, 10)])
         self.assertEqual(f.settings[back[0]["id"]]["properties"], {"ZoomX": 1.5})
 
+    def test_refused_delete_does_not_leave_a_duplicate(self):
+        class RefuseOriginal(FakeResolve):
+            def __call__(self, op, args, **kw):
+                if op == "delete_items" and "a" in args["item_ids"]:
+                    return {"ok": True, "result": {"ok": False}}  # how the bridge reports DeleteClips == false
+                return super().__call__(op, args, **kw)
+        f = self.use(RefuseOriginal([item("a", 1000, 10, src=5)]))
+        r = E.run("move_item", {"item_id": "a", "record": 1050, "confirm": True, "backup": False})
+        self.assertEqual(r["_operation"]["status"], "failed", r)
+        self.assertEqual([x["id"] for x in f.items], ["a"])
+        self.assertEqual(f.tracks["video"], 1)
+
+    def test_failed_rebuild_names_the_backup(self):
+        class FailAfterStaging(FakeResolve):
+            def __call__(self, op, args, **kw):
+                if op == "append_clips" and "delete_items" in self.calls:
+                    return {"ok": False, "error": "refused"}
+                return super().__call__(op, args, **kw)
+        f = self.use(FailAfterStaging([item("a", 1000, 10, src=5)]))
+        r = E.run("move_item", {"item_id": "a", "record": 1050, "confirm": True})
+        self.assertEqual(r["_operation"]["status"], "failed")
+        self.assertIn(r["snapshot"], f.timelines)
+        self.assertEqual(len(f.items), 1, "the staged copy is the only one left, so it must be kept")
+
     def test_trim_moves_linked_audio_too(self):
         items = [item("v", 1000, 60, src=10), item("a", 1000, 60, src=10, kind="audio")]
         f = self.use(FakeResolve(items, details={"v": {"linked": ["a"]}, "a": {"linked": ["v"]}}))
@@ -225,6 +253,12 @@ class Placing(Base):
                                   "confirm": True})
         self.assertEqual(r["_operation"]["status"], "blocked")
         self.assertNotIn("append_clips", f.calls)
+
+    def test_collision_uses_timeline_length_for_other_frame_rates(self):
+        # 100 frames of a 15 fps clip fill 200 frames of a 30 fps timeline, reaching the item at 1150.
+        self.use(FakeResolve([item("a", 1150, 10)], fps=15))
+        r = E.run("place_clips", {"clips": [{"clip": "c1", "start_frame": 0, "end_frame": 100, "record": 1000}]})
+        self.assertEqual(r["_operation"]["status"], "blocked", r)
 
 
 class Captions(Base):
@@ -278,6 +312,43 @@ class Analysis(Base):
         r = E.run("batch", {"operations": [{"tool": "move_item", "args": {"item_id": "a", "record": 1050}}]})
         self.assertEqual(r["_operation"]["status"], "preview")
         self.assertNotIn("delete_items", f.calls)
+
+    def test_batch_preview_never_runs_tools_that_have_no_preview(self):
+        f = self.use(FakeResolve([item("a", 1000, 10)]))
+        r = E.run("batch", {"operations": [{"tool": "set_enabled", "args": {"item_ids": ["a"], "enabled": False}},
+                                           {"tool": "add_markers", "args": {"markers": [{"at": 1000}]}}]})
+        self.assertEqual(r["_operation"]["status"], "preview")
+        self.assertTrue(f.settings["a"]["enabled"])
+        self.assertNotIn("add_markers", f.calls)
+
+    def test_batch_preview_ignores_confirm_inside_an_operation(self):
+        f = self.use(FakeResolve([item("a", 1000, 10, src=5)]))
+        E.run("batch", {"operations": [{"tool": "move_item", "args": {"item_id": "a", "record": 1050, "confirm": True}}]})
+        self.assertNotIn("delete_items", f.calls)
+
+    def test_batch_step_that_raises_still_reports_progress_and_backup(self):
+        self.use(FakeResolve([item("a", 1000, 10)]))
+        r = E.run("batch", {"confirm": True, "operations": [
+            {"tool": "set_enabled", "args": {"item_ids": ["a"], "enabled": False}},
+            {"tool": "place_clips", "args": {"clips": [{"clip": "missing", "record": 1500}]}}]})
+        self.assertEqual([x["status"] for x in r["results"]], ["success", "failed"])
+        self.assertIn("missing", r["results"][1]["reason"])
+        self.assertTrue(r["snapshot"])
+
+    def test_edit_that_raises_is_logged_and_clears_the_cache(self):
+        self.use(FakeResolve([item("a", 1000, 10)], fail_on={"append_clips": 1}))
+        E._items()
+        with self.assertRaises(RuntimeError):
+            E.run("place_clips", {"clips": [{"clip": "c1", "end_frame": 10, "record": 1500}], "confirm": True})
+        self.assertNotIn("items", E._cache)
+        last = E.run("audit_log", {"limit": 1})["entries"][0]
+        self.assertEqual((last["tool"], last["status"]), ("edit__place_clips", "failed"))
+
+    def test_failed_srt_export_leaves_no_file(self):
+        out = os.path.join(tempfile.mkdtemp(), "x.srt")
+        with self.assertRaises(ValueError):
+            E.run("export_srt", {"output": out})
+        self.assertFalse(os.path.exists(out))
 
 
 class GatewayResilience(unittest.TestCase):

@@ -59,7 +59,9 @@ class Child:
             stderr=None, text=True, encoding="utf-8", errors="replace", bufsize=1,
             env=os.environ.copy(),
         )
-        self.reader = threading.Thread(target=self._read_responses, daemon=True, name=f"{self.label}-stdout")
+        self.responses = queue.Queue()  # a restarted child must not see its predecessor's messages
+        self.reader = threading.Thread(target=self._read_responses, args=(self.proc.stdout, self.responses),
+                                       daemon=True, name=f"{self.label}-stdout")
         self.reader.start()
         result = self.request("initialize", {
             "protocolVersion": protocol_version,
@@ -75,15 +77,16 @@ class Child:
             raise RuntimeError(f"{self.label} tools/list failed: {listed['error']}")
         self.tools = listed.get("result", {}).get("tools", [])
 
-    def _read_responses(self) -> None:
-        assert self.proc and self.proc.stdout
-        for line in self.proc.stdout:
+    @staticmethod
+    def _read_responses(stdout: Any, responses: queue.Queue[dict[str, Any]]) -> None:
+        for line in stdout:
             try:
                 response = json.loads(line)
             except json.JSONDecodeError:
                 continue
             if isinstance(response, dict) and "id" in response:
-                self.responses.put(response)
+                responses.put(response)
+        responses.put({"_exited": True})
 
     def request(self, method: str, params: dict[str, Any], timeout: float = 180.0) -> dict[str, Any]:
         if not self.proc or self.proc.poll() is not None:
@@ -101,6 +104,9 @@ class Child:
                     response = self.responses.get(timeout=max(0.0, deadline - time.monotonic()))
                 except queue.Empty as exc:
                     raise TimeoutError(f"{self.label} timed out handling {method} after {timeout:g}s") from exc
+                if response.get("_exited"):
+                    raise RuntimeError(f"{self.label} exited while handling {method}; the change may or may not have "
+                                       "been made, so check before retrying")
                 if response.get("id") == request_id:
                     return response
 
@@ -325,6 +331,7 @@ class Gateway:
             child = self.resolve if backend == "resolve" else self.legacy
             if child is None:
                 return {"isError": True, "content": [{"type": "text", "text": f"The {backend} backend is not available."}]}
+            child.start(self.protocol)  # no-op while it runs; restarts it after a crash, never resending a request
             response = child.request("tools/call", {"name": original, "arguments": args}, timeout=1800.0)
             if "error" in response:
                 return {"isError": True, "content": [{"type": "text", "text": str(response["error"])}]}
@@ -365,6 +372,8 @@ def main() -> None:
         }, indent=2))
         return
 
+    from mcp_server import use_utf8_stdio
+    use_utf8_stdio()
     gateway = Gateway()
     try:
         for line in sys.stdin:

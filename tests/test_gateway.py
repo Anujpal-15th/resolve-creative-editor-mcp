@@ -1,10 +1,11 @@
-import json, os, pathlib, subprocess, sys, unittest
+import json, os, pathlib, subprocess, sys, tempfile, unittest
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
 class GatewayTests(unittest.TestCase):
     def test_namespaced_routing(self):
         env=os.environ.copy()
+        env["RESOLVE_BRIDGE_DIR"]=tempfile.mkdtemp()  # or the calls below land in the user's real audit log
         fake=[sys.executable,str(ROOT/"tests"/"fake_mcp.py")]
         env["RESOLVE_MCP_COMMAND"]=json.dumps(fake)
         env["LEGACY_MCP_COMMAND"]=json.dumps(fake)
