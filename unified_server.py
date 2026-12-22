@@ -9,6 +9,7 @@ Tool namespaces:
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import pathlib
@@ -36,6 +37,7 @@ Start with edit__timeline_summary (the user may have edited by hand), then edit_
 Destructive edit__ tools return a preview first: show it to the user, then repeat with confirm=true. Use edit__batch for
 several changes. Never rebuild a whole timeline, never delete clips without asking, never render unless told to.
 Do not mix legacy__ and resolve__ edits on one timeline. Read resolve__knowledge for editorial, colour and audio craft.
+To judge composition look at edit__review_framing pictures, then use edit__fix_framing.
 You cannot hear audio: say so rather than implying it."""
 
 class Child:
@@ -179,7 +181,11 @@ def _run_edit_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     import editor_tools
     try:
         result = editor_tools.run(name, args)
-        return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}],
+        content = []
+        for image in result.pop("_images", []):
+            content += [{"type": "text", "text": image["label"]},
+                        {"type": "image", "data": base64.b64encode(image["data"]).decode("ascii"), "mimeType": "image/jpeg"}]
+        return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}, *content],
                 "isError": result.get("_operation", {}).get("status") == "failed"}
     except Exception as exc:
         return {"isError": True, "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}]}

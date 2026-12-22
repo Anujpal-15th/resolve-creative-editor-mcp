@@ -257,6 +257,21 @@ class On211(unittest.TestCase):
         self.edit("set_speed", item_id=v, percentage=50, confirm=True)
         self.assertIn("speed", self.edit("move_item", "blocked", item_id=v, record=START + 300)["reason"])
 
+    def test_edit_framing(self):
+        i = self.place()["id"]
+        frame = os.path.join(tempfile.mkdtemp(), "f.png")
+
+        def source_frame(path, seconds):
+            open(frame, "wb").close()
+            return frame, (1920, 1080)
+        with mock.patch.object(E.framing, "source_frame", source_frame), mock.patch.object(E.framing, "render", return_value=b"x"):
+            self.assertEqual([c["id"] for c in self.edit("review_framing", None)["clips"]], [i])
+            fix = {"item_id": i, "level": [0.1, 0.5, 0.9, 0.55], "subject": [0.5, 0.5], "target": [0.5, 0.45]}
+            self.edit("fix_framing", "preview", fixes=[fix])
+            self.edit("fix_framing", fixes=[fix], confirm=True)
+        p = E._b("item_details", item_ids=[i])[0]["properties"]
+        self.assertTrue(p["ZoomX"] == p["ZoomY"] > 1 and p["RotationAngle"] != 0 and p["Tilt"] != 0, p)
+
     def test_edit_transition_and_grade_copy(self):
         a, b = self.place()["id"], self.place(START + 60)["id"]
         self.edit("copy_grade", "preview", from_id=a, to_ids=[b])

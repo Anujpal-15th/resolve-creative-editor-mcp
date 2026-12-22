@@ -18,11 +18,13 @@ import subprocess
 import time
 from fractions import Fraction
 
+import framing
 import mcp_server as M
 
 S, I, B, N = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}, {"type": "number"}
 IDS = {"type": "array", "items": S}
 WHEN = {"type": ["integer", "string"], "description": "Absolute timeline frame or timecode like 01:00:12:05"}
+POINT = {"type": "array", "items": N}
 CONFIRM = {"type": "boolean", "description": "Omit for a preview. Set true only after the user approves."}
 SEGMENTS = {"type": "array", "items": {"type": "object", "properties": {"start": N, "end": N, "text": S},
                                        "required": ["start", "end", "text"]},
@@ -96,6 +98,21 @@ TOOLS = [
       {"path": S, "segments": SEGMENTS, "output": S, "model": S, "language": S, "max_chars": I}),
     T("export_timeline", "Export the current timeline as OTIO, FCPXML, EDL, AAF or DRT for review or hand-off.",
       {"format": {"type": "string", "enum": ["OTIO", "FCPXML", "EDL", "AAF", "DRT"]}, "output": S}, ["format"]),
+    T("review_framing", "Pictures of clips as framed now, with a rule-of-thirds grid, so you can judge composition: subject "
+      "off balance, too much headroom, no room in front of a face, crooked horizon. Changes nothing. Default is every video "
+      "clip, 8 per call; follow next_offset. at is the moment in each clip (0-1, default 0.5); check 0.1 and 0.9 if things move.",
+      {"item_ids": IDS, "start": WHEN, "end": WHEN, "at": N, "limit": I, "offset": I}),
+    T("fix_framing", "Reframe clips with zoom, position and rotation, never leaving black edges. Look at review_framing first. "
+      "Points are 0-1 across that picture: x from left, y from top. Preview returns before | after pictures: check them. It "
+      "can't change the camera's viewpoint or follow movement. Leave deliberate framing alone.",
+      {"fixes": {"type": "array", "items": {"type": "object", "properties": {
+          "item_id": S, "subject": dict(POINT, description="[x, y] of the main subject; for people, the eyes"),
+          "target": dict(POINT, description="[x, y] where it should go. Default: upper third, nearest third or centre"),
+          "facing": {"type": "string", "enum": ["left", "right"], "description": "Leaves room on that side"},
+          "level": dict(POINT, description="[x1, y1, x2, y2] along a line that should be level or upright"),
+          "zoom": {"type": "number", "description": "Extra zoom, 1 = none, 1.2 = 20% tighter"},
+          "max_zoom": {"type": "number", "description": "Limit on total zoom, default 1.5"}}, "required": ["item_id"]}},
+       "at": N, "confirm": CONFIRM}, ["fixes"]),
     T("qc_file", "Quality check a rendered file: loudness (LUFS, true peak), black frames, frozen frames, silence.",
       {"path": S}, ["path"]),
     T("batch", "Run several edit__ tools in order with one backup, stopping at the first failure. Each operation is "
@@ -670,6 +687,165 @@ def add_markers(a):
                [] if added == len(markers) else ["a marker already exists at some of those frames"])
 
 
+# ---------- framing ----------
+FRAMING_KEYS = {"ZoomX": "zoom", "ZoomY": "zoom", "Pan": "pan", "Tilt": "tilt", "RotationAngle": "angle"}
+FRAMING_BLOCKERS = ("Pitch", "Yaw", "FlipX", "FlipY", "AnchorPointX", "AnchorPointY", "Distortion", "Scaling",
+                    "CropLeft", "CropRight", "CropTop", "CropBottom")
+
+
+def _view(props):
+    return {"zoom": float(props.get("ZoomX", 1)), "pan": float(props.get("Pan", 0)), "tilt": float(props.get("Tilt", 0)),
+            "angle": float(props.get("RotationAngle", 0))}
+
+
+def _framing_size():
+    s = _b("set_timeline_settings", settings={})  # nothing to set: only reads the size back
+    if s.get("scaling") not in (None, "", "scaleToFit"):
+        raise ValueError(f"the project's mismatched resolution scaling is {s['scaling']}; only 'scale entire image to fit' "
+                         "is supported")
+    return int(float(s["width"])), int(float(s["height"]))
+
+
+def _framing_problem(item, detail, media):
+    """Why this clip can't be reframed safely, or None."""
+    if not item:
+        return "timeline item not found"
+    if not detail.get("media_id") or not (media or {}).get("path"):
+        return "it has no video file (title, generator or compound clip)"
+    props = detail.get("properties") or {}
+    used = [k for k in FRAMING_BLOCKERS if float(props.get(k) or 0)]
+    if used or props.get("ZoomX") != props.get("ZoomY"):
+        return f"it already uses {', '.join(used).lower() or 'uneven zoom'}, which this tool can't combine with"
+    return None
+
+
+def _framing_clips(ids):
+    items = {x["id"]: x for x in _items() if x["track_type"] == "video" and x.get("type") != "transition"}
+    known = [i for i in ids if i in items]
+    details = {d["id"]: d for d in _list(_b("item_details", item_ids=known))} if known else {}
+    media = {m.get("id"): m for m in _media()}
+    out = []
+    for i in ids:
+        detail = details.get(i, {})
+        clip = media.get(detail.get("media_id"))
+        out.append((i, items.get(i), detail, clip, _framing_problem(items.get(i), detail, clip)))
+    return out
+
+
+def _framing_shot(item, detail, clip, at):
+    fps, _, _ = _clock()
+    speed = float((detail.get("speed") or {}).get("Percentage") or 100) / 100
+    # Resolve gives source_start in timeline frames, even when the clip's own rate differs.
+    return framing.source_frame(clip["path"], ((item.get("source_start") or 0) + at * item["duration"] * speed) / float(fps))
+
+
+def _moment(a):
+    at = 0.5 if a.get("at") is None else float(a["at"])
+    if not 0 <= at < 1:
+        raise ValueError("at must be from 0 (start of the clip) to just under 1 (end)")
+    return at
+
+
+def review_framing(a):
+    at, size = _moment(a), _framing_size()
+    ids = a.get("item_ids")
+    if not ids:
+        start = _frame(a["start"]) if a.get("start") is not None else -math.inf
+        end = _frame(a["end"]) if a.get("end") is not None else math.inf
+        ids = [x["id"] for x in sorted(_items(), key=lambda x: (x["start"], x["track"]))
+               if x["track_type"] == "video" and x.get("type") != "transition" and x["start"] < end and start < x["end"]]
+    offset, limit = a.get("offset") or 0, min(a.get("limit") or 8, 12)
+    clips, skipped, images = [], [], []
+    for i, item, detail, clip, problem in _framing_clips(ids[offset:offset + limit]):
+        if not problem:
+            try:
+                path, source = _framing_shot(item, detail, clip, at)
+                try:
+                    view = _view(detail["properties"])
+                    images.append({"label": f"{item['name']} at {_tc(item['start'])} (id {i})",
+                                   "data": framing.render(path, source, size, [view])})
+                finally:
+                    os.remove(path)
+                clips.append({"id": i, "name": item["name"], "in": _tc(item["start"]), "track": item["track"],
+                              "source_size": list(source), "framing": view})
+                continue
+            except (RuntimeError, ValueError, OSError) as exc:
+                problem = str(exc)
+        skipped.append({"id": i, "name": (item or {}).get("name"), "reason": problem})
+    report = {"clips": clips, "skipped": skipped, "timeline_size": list(size), "_images": images}
+    if offset + limit < len(ids):
+        report["next_offset"] = offset + limit
+    return report
+
+
+def _points(fix, key, count):
+    value = fix.get(key)
+    if value is None:
+        return None
+    if len(value) != count or not all(0 <= float(v) <= 1 for v in value):
+        raise ValueError(f"{key} needs {count} numbers from 0 to 1")
+    return tuple(float(v) for v in value)
+
+
+def fix_framing(a):
+    at, fixes = _moment(a), a["fixes"]
+    if not 1 <= len(fixes) <= 12 or len({f["item_id"] for f in fixes}) != len(fixes):
+        return _blocked("give 1 to 12 fixes, one per clip")
+    plan, warnings, images = [], ["one fixed framing per clip; it can't follow a moving subject",
+                                  "any transform keyframes on these clips can't be read; reframe such clips by hand"], []
+    try:
+        size = _framing_size()
+        for fix, (i, item, detail, clip, problem) in zip(fixes, _framing_clips([f["item_id"] for f in fixes])):
+            name = (item or {}).get("name") or i
+            if problem:
+                return _blocked(f"{name}: {problem}")
+            try:
+                subject, target, level = _points(fix, "subject", 2), _points(fix, "target", 2), _points(fix, "level", 4)
+                zoom, most = float(fix.get("zoom") or 1), float(fix.get("max_zoom") or 1.5)
+                if not (subject or level or fix.get("zoom")):
+                    raise ValueError("give subject, level or zoom")
+                if target and not subject:
+                    raise ValueError("target needs subject")
+                if not 0.25 <= zoom <= 4 or not 1 <= most <= 4:
+                    raise ValueError("zoom must be 0.25 to 4 and max_zoom 1 to 4")
+                path, source = _framing_shot(item, detail, clip, at)
+                try:
+                    now = _view(detail["properties"])
+                    view, notes = framing.solve(source, size, now, subject, target, level, zoom, most, fix.get("facing"))
+                    enlarged = view["zoom"] * min(size[0] / source[0], size[1] / source[1])
+                    if enlarged > 1.25:
+                        notes.append(f"source pixels are enlarged {enlarged:.2f}x, so it may look soft")
+                    if not a.get("confirm"):
+                        images.append({"label": f"{name}: before | after", "data": framing.render(path, source, size, [now, view])})
+                finally:
+                    os.remove(path)
+            except (RuntimeError, ValueError, OSError) as exc:
+                return _blocked(f"{name}: {exc}")
+            warnings += [f"{name}: {n}" for n in notes]
+            plan.append({"id": i, "name": name, "at": _tc(item["start"]), "before": now, "after": view})
+    except ValueError as exc:
+        return _blocked(str(exc))
+    if not a.get("confirm"):
+        return {**_preview(plan, warnings), "_images": images}
+
+    snapshot = snapshot_timeline({"label": "before reframe"}).get("snapshot") if a.get("backup", True) else None
+    done = 0
+    for p in plan:
+        for view in (p["after"], p["before"]):  # the second round only runs to put a clip back
+            _b("set_item_properties", item_id=p["id"], properties={k: view[v] for k, v in FRAMING_KEYS.items()})
+            got = _view(_list(_b("item_details", item_ids=[p["id"]]))[0]["properties"])
+            ok = all(abs(got[k] - view[k]) < 0.01 for k in view)
+            if view is p["after"] and ok:
+                done += 1
+                break
+            if view is p["before"]:
+                warnings.append(f"{p['name']}: Resolve did not accept the new framing; "
+                                + ("the old one was put back" if ok else "check it by hand"))
+    invalidate()
+    return _op("success" if done == len(plan) else "partial" if done else "failed", done == len(plan),
+               {"clips_reframed": done}, warnings, snapshot=snapshot, plan=plan)
+
+
 # ---------- audio analysis ----------
 def onsets(samples, rate, hop=512, min_gap=0.25):
     """Energy-flux onset times in seconds. Works best on percussive audio."""
@@ -914,7 +1090,9 @@ def _preview_step(tool, args):
     if tool in DRY_RUN:
         args = {**args, "dry_run": True}
     if tool in DRY_RUN or tool in READ_ONLY or tool in CONFIRMED:
-        return run(tool, {k: v for k, v in args.items() if k != "confirm"})
+        result = run(tool, {k: v for k, v in args.items() if k != "confirm"})
+        result.pop("_images", None)  # too big for a batch report
+        return result
     return {"will_run_with": args}
 
 
@@ -947,8 +1125,9 @@ HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_ran
             "add_transition": add_transition, "set_audio": set_audio, "normalize_audio": normalize_audio,
             "set_speed": set_speed, "copy_grade": copy_grade, "add_markers": add_markers,
             "add_audio_markers": add_audio_markers, "add_captions": add_captions, "export_srt": export_srt,
-            "export_timeline": export_timeline, "qc_file": qc_file, "batch": batch, "audit_log": audit_log}
-READ_ONLY = {"doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file"}
+            "export_timeline": export_timeline, "review_framing": review_framing,
+            "fix_framing": fix_framing, "qc_file": qc_file, "batch": batch, "audit_log": audit_log}
+READ_ONLY = {"doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file", "review_framing"}
 CONFIRMED = {t["name"] for t in TOOLS if "confirm" in t["inputSchema"]["properties"]}
 DRY_RUN = {t["name"] for t in TOOLS if "dry_run" in t["inputSchema"]["properties"]}
 

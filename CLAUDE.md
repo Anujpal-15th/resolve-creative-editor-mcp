@@ -14,6 +14,8 @@
   timelines repeatedly; reads are cached for a few seconds and every write clears the cache.
 - Destructive `edit__` tools return a preview first. Show it, then repeat with `confirm=true`.
 - Group several changes with `edit__batch` (one backup, stops at the first failure).
+- For composition, look at the `edit__review_framing` pictures, then preview `edit__fix_framing` and check the after picture.
+  Fix real mistakes only; leave deliberate framing alone. It can't change the camera's viewpoint.
 - Prefer `edit__set_enabled` (reversible) over deleting clips.
 - Move and trim copy grade, transform, audio levels, fades, colour, flags and markers, but not keyframes.
 - Never call Studio-only features on free Resolve: they open a dialog that blocks every later call.

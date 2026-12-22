@@ -976,7 +976,8 @@ end
 function OPS.set_timeline_settings(a)
   local t, out = tl(), {}
   for k, v in pairs(a.settings or {}) do out[k] = t:SetSetting(k, tostring(v)) and true or false end
-  return { applied = out, width = t:GetSetting("timelineResolutionWidth"), height = t:GetSetting("timelineResolutionHeight") }
+  return { applied = out, width = t:GetSetting("timelineResolutionWidth"), height = t:GetSetting("timelineResolutionHeight"),
+           scaling = t:GetSetting("timelineInputResMismatchBehavior") }
 end
 
 function OPS.reload_bridge()

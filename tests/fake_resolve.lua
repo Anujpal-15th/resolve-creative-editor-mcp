@@ -75,7 +75,7 @@ local Timeline = class()
 local function new_item(t, kind, track, name, start, duration, left, clip)
   local it = setmetatable({ id = uid("item"), kind = kind, track = track, name = name, start = start, duration = duration, left = left,
     clip = clip, enabled = true, color = "", flags = {}, markers = {}, linked = {}, speed = 100, fades = { FadeIn = 0, FadeOut = 0 },
-    props = kind == "video" and { Pan = 0, ZoomX = 1, ZoomY = 1, Opacity = 100, FlipX = false } or { AudioVolume = 0, AudioPan = 0 },
+    props = kind == "video" and { Pan = 0, Tilt = 0, ZoomX = 1, ZoomY = 1, RotationAngle = 0, Pitch = 0, Yaw = 0, Opacity = 100, FlipX = false, FlipY = false } or { AudioVolume = 0, AudioPan = 0 },
     timeline = t }, Item)
   t.items[#t.items + 1] = it
   return it
@@ -92,7 +92,8 @@ function Timeline:GetName() return self.name end
 function Timeline:GetSetting(k)
   local v = self.settings[k]
   if v == "true" then return true end  -- some builds may hand back booleans
-  return v or ({ timelineFrameRate = 30, timelineDropFrameTimecode = "0" })[k]
+  return v or ({ timelineFrameRate = 30, timelineDropFrameTimecode = "0",
+    timelineResolutionWidth = "1920", timelineResolutionHeight = "1080", timelineInputResMismatchBehavior = "scaleToFit" })[k]
 end
 function Timeline:SetSetting(k, v) self.settings[k] = v; return true end
 function Timeline:GetStartFrame() return 108000 end

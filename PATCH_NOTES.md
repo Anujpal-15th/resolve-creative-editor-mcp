@@ -1,5 +1,16 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Framing tools (2026-12-22)
+
+- `edit__review_framing` returns a picture of each clip as framed now, with a rule-of-thirds grid.
+- `edit__fix_framing` puts a subject where it should be, levels a crooked line and tightens the shot, with the least zoom
+  that leaves no black edges. It shows before and after pictures, then makes a backup and reads the result back.
+- Refused: titles, compound clips, tilts over 15 degrees, and clips already using crop, flip, pitch, yaw or uneven zoom.
+- `framing.py` holds the maths and pictures and needs only FFmpeg. The Lua bridge now also reports the scaling mode.
+- Checked in real Resolve 21.1.0.17 free with marked 720p and 4K clips on a 1080p timeline: position, zoom and levelling
+  both ways landed within 3 pixels of the maths at 1080p, with no black edges. Not checked: clips with a speed change,
+  phone clips with rotation data, timelines that aren't 1080p, and other scaling modes.
+
 ## Bridge and batch safety (2026-12-21)
 
 Each fix below has an isolated test. On Resolve 21.1.0.17 free (Windows), `tests/live_resolve.py` passed 23 of 23, last

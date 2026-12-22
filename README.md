@@ -14,7 +14,7 @@ It works with the **free version** of Resolve and with **Studio**, through
 
 | | Resolve **free** | Resolve **Studio** |
 |---|---|---|
-| Main tools | `edit__` (23), `legacy__` (29), `media__` (5) | the same, plus all 37 `resolve__` tools |
+| Main tools | `edit__` (25), `legacy__` (29), `media__` (5) | the same, plus all 37 `resolve__` tools |
 | One-time Resolve setting | None | Preferences > General > External scripting using > **Local** |
 | Each time you open Resolve | Run one line in the Console ([step 3](#3-start-the-bridge)) | Nothing for `resolve__`; the line for `edit__` |
 
@@ -120,6 +120,7 @@ Ask Claude **"Give me a timeline summary."** If it lists your timeline's tracks,
 - "Add a 12-frame cross dissolve at the end of the second clip."
 - "Fade the music out over 2 seconds and turn it down 6 dB."
 - "Normalize the dialogue clips to YouTube loudness."
+- "Check the framing of my timeline and fix the bad shots." (you'll see before and after pictures first)
 - "Add captions from interview.mp4." (needs `-WithTranscription`)
 - "Put markers on the beats of song.wav."
 - "Export the timeline as OTIO" or "Check my render D:\Exports\final.mp4 for loudness and black frames."
@@ -146,6 +147,7 @@ Resolve's behaviour.
 | Loudness | `edit__normalize_audio` | Modes read live; normalization **not run** | Upstream-tested |
 | Speed | `edit__set_speed` | Native call live-tested | Upstream-tested |
 | Grade | `edit__copy_grade`, `legacy__set_grade`, `legacy__set_lut` | Grade copy live-tested inside move | Not tested |
+| Framing | `edit__review_framing`, `edit__fix_framing` (zoom, position, level horizon) | Live-tested (720p and 4K clips, 1080p timeline) | Not tested |
 | Markers | `edit__add_markers`, `edit__add_audio_markers` | Live-tested | Not tested |
 | Captions | `edit__add_captions` (exact length Text+ cards) | Live-tested | Not tested |
 | Subtitles | `edit__export_srt`, then File > Import > Subtitle | SRT file tested; import is manual | Same |
@@ -158,6 +160,8 @@ Resolve's behaviour.
 
 ### Not possible through Resolve's scripting
 
+- **Changing the camera angle:** framing fixes crop, move and rotate the picture you filmed. They can't show another
+  viewpoint, and each clip gets one fixed framing, so they can't follow someone walking.
 - **Keyframes:** they can't be read, so a moved or trimmed clip loses them. Animated clips are better moved by hand.
 - **Trimming in place:** free 21.1 has no `SetStart`/`SetEnd`, so move and trim rebuild the clip as described above.
 - **Power windows, qualifiers, adding nodes:** use LUTs or CDL on a node, or grade by hand.
