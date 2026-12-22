@@ -276,6 +276,80 @@ class On211(unittest.TestCase):
         p = E._b("item_details", item_ids=[i])[0]["properties"]
         self.assertTrue(p["ZoomX"] == p["ZoomY"] > 1 and p["RotationAngle"] != 0 and p["Tilt"] != 0, p)
 
+    def picture(self, seconds=[], colour=(0.5, 0.4, 0.3)):
+        """Source frames without a real file: every frame is one flat colour."""
+        frame = os.path.join(tempfile.mkdtemp(), "f.png")
+
+        def source_frame(path, at):
+            seconds.append(at)
+            open(frame, "wb").close()
+            return frame, (1920, 1080)
+        for name, value in (("source_frame", source_frame), ("render", lambda *a, **k: b"x"), ("shrink", lambda p: b"real")):
+            p = mock.patch.object(E.framing, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(E.effects, "pixels", lambda f, *a: [colour] * (160 * 90))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_edit_colour(self):
+        self.picture()
+        a, b = self.place()["id"], self.place(START + 60)["id"]
+        r = self.edit("review_color", None)
+        self.assertEqual([(c["id"], c["already_graded"]) for c in r["clips"]], [(a, None), (b, None)])
+        fix = {"item_id": a, "neutral": [0.5, 0.5], "contrast": 0.1}
+        self.edit("grade", "preview", fixes=[fix])
+        self.assertEqual(self.host.noted("cdl"), [])
+        r = self.edit("grade", fixes=[fix], confirm=True)
+        self.assertEqual((r["_operation"]["verification"], r["_images"][0]["data"]), ("unverified", b"real"))
+        info = E._b("grade_info", item_ids=[a])["items"][0]
+        self.assertTrue(info["version"].startswith("RCE ") and "Version 1" in info["versions"])
+        self.edit("grade", fixes=[{**fix, "contrast": 0.2}], confirm=True)  # our own grade may be redone
+        self.edit("remove_look", "preview", item_ids=[a], what="grade")
+        self.edit("remove_look", item_ids=[a], what="grade", confirm=True)
+        self.assertEqual(E._b("grade_info", item_ids=[a])["items"][0]["version"], "Version 1")
+        self.legacy("set_grade", item_ids=[b], slope="2 2 2")  # the user's own grade
+        self.assertIn("already has a grade", self.edit("grade", "blocked", fixes=[{"item_id": b, "look": "warm"}], confirm=True)["reason"])
+        self.edit("remove_look", "blocked", item_ids=[b], what="grade", confirm=True)
+
+    def test_edit_effects(self):
+        self.picture()
+        i = self.place()["id"]
+        fx = {"item_id": i, "effects": [{"type": "push_in", "amount": 1}, {"type": "vignette"}], "focus": [0.3, 0.4]}
+        self.assertEqual(len(self.edit("add_effect", "preview", **fx)["_images"]), 3)
+        self.assertEqual(E._b("fx_info", item_ids=[i])[0]["comps"], [])
+        r = self.edit("add_effect", **fx, confirm=True)
+        self.assertEqual(r["_operation"]["verification"], "passed", r)
+        self.assertEqual(E._b("get_state")["current_timecode"], "01:00:00:00", "playhead put back")
+        self.edit("add_effect", "blocked", **fx, confirm=True)
+        self.assertIn("Fusion", self.edit("move_item", "blocked", item_id=i, record=START + 200)["reason"])
+        self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
+        self.assertEqual(E._b("item_details", item_ids=[i])[0]["fusion_tools"], 0)
+        self.edit("remove_look", "blocked", item_ids=[i], what="effect", confirm=True)
+        self.edit("add_effect", item_id=i, effects=[{"type": "pan_left"}], confirm=True)  # over the empty composition left behind
+        self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
+        self.edit("move_item", item_id=i, record=START + 200, confirm=True)
+
+    def test_edit_rough_cut(self):
+        quiet = {"silence_intervals": [{"start": 2.0, "end": 4.0}, {"start": 9.0, "end": None}]}
+        self.place()
+        with mock.patch.object(M, "run_media_tool", return_value=quiet):
+            r = self.edit("rough_cut", "preview", clip="a.mp4", padding=0)
+            self.assertEqual((r["plan"]["pieces"], r["plan"]["keeps_seconds"]), (2, 7.0))
+            r = self.edit("rough_cut", clip="a.mp4", padding=0, name="cut", confirm=True)
+        self.assertEqual(r["_operation"]["verification"], "passed", r)
+        self.assertEqual((E._b("get_state")["timeline"], len(E._items())), ("Main", 2), "the open timeline is untouched")
+        self.legacy("set_current_timeline", name="cut")
+        self.assertEqual([(x["start"] - START, x["duration"], x["source_start"]) for x in E._items() if x["track_type"] == "video"], [(0, 60, 0), (60, 150, 120)])
+        self.edit("rough_cut", "blocked", clip="a.mp4", keep=[[0, 1]], name="cut", confirm=True)
+        self.edit("rough_cut", "blocked", clip="slow.mp4", keep=[[0, 1]])
+
+    def test_edit_animated_captions(self):
+        self.edit("add_captions", segments=[{"start": 0, "end": 7, "text": "x"}], animation="fade", confirm=True)
+        self.assertEqual(self.host.noted("keys Opacity1"), ["0=0 6=1 149=1", "0=1 53=1 59=0"])
+        self.edit("add_captions", segments=[{"start": 8, "end": 9, "text": "x"}], animation="pop", size=0.1, confirm=True)
+        self.assertEqual(len(self.host.noted("keys Size")), 1)
+
     def test_edit_transition_and_grade_copy(self):
         a, b = self.place()["id"], self.place(START + 60)["id"]
         self.edit("copy_grade", "preview", from_id=a, to_ids=[b])

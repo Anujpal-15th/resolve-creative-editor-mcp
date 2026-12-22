@@ -18,6 +18,7 @@ import subprocess
 import time
 from fractions import Fraction
 
+import effects
 import framing
 import mcp_server as M
 
@@ -92,7 +93,7 @@ TOOLS = [
       "record is where the audio starts (default timeline start). Each caption is a small timeline in a bin, "
       "placed like a clip; long lines are split. dry_run only lists them.",
       {"path": S, "segments": SEGMENTS, "record": WHEN, "track_index": I, "max_chars": I, "model": S, "language": S,
-       "font": S, "size": N, "y": N, "dry_run": B, "confirm": CONFIRM}),
+       "font": S, "size": N, "y": N, "animation": {"type": "string", "enum": ["none", "fade", "pop"]}, "dry_run": B, "confirm": CONFIRM}),
     T("export_srt", "Write an .srt subtitle file from segments or by transcribing `path`. Import it in Resolve with "
       "File > Import > Subtitle (importing subtitles by script can crash Resolve 21).",
       {"path": S, "segments": SEGMENTS, "output": S, "model": S, "language": S, "max_chars": I}),
@@ -113,6 +114,33 @@ TOOLS = [
           "zoom": {"type": "number", "description": "Extra zoom, 1 = none, 1.2 = 20% tighter"},
           "max_zoom": {"type": "number", "description": "Limit on total zoom, default 1.5"}}, "required": ["item_id"]}},
        "at": N, "confirm": CONFIRM}, ["fixes"]),
+    T("review_color", "Pictures and measurements of clips before grading: brightness, clipping, colour cast, saturation, and which "
+      "clips differ from the rest. Changes nothing. Same choices as review_framing. Numbers describe, they don't prove a mistake.",
+      {"item_ids": IDS, "start": WHEN, "end": WHEN, "at": N, "limit": I, "offset": I}),
+    T("grade", "Grade ungraded clips. Look at review_color first; correct before adding a look. Preview shows before | after. Goes into a "
+      "new colour version; refuses clips that already have a grade. Afterwards you get Resolve's own frames: check them.",
+      {"fixes": {"type": "array", "items": {"type": "object", "properties": {
+          "item_id": S, "neutral": dict(POINT, description="[x, y] of something that should be grey or white, 0-1 in the picture"),
+          "exposure": {"type": "number", "description": "-2 to 2, 0.1 is subtle"},
+          "contrast": {"type": "number", "description": "-0.5 to 1, 0.1 is subtle"},
+          "warmth": {"type": "number", "description": "-3 cooler to 3 warmer"},
+          "saturation": {"type": "number", "description": "1 = unchanged"},
+          "look": {"type": "string", "enum": list(effects.LOOKS)}, "strength": {"type": "number", "description": "0-1"},
+          "match_to": {"type": "string", "description": "id of a clip whose colours to match"}}, "required": ["item_id"]}},
+       "at": N, "confirm": CONFIRM}, ["fixes"]),
+    T("add_effect", "Movement and effects on one clip through Fusion: push_in, pull_out, pan_left, pan_right, punch_in, shake, vignette, "
+      "blur, focus_in (starts blurred). One movement per clip, plus others. Do it last: move and trim refuse the clip afterwards.",
+      {"item_id": S, "effects": {"type": "array", "items": {"type": "object", "properties": {
+          "type": {"type": "string", "enum": list(effects.FX_NAMES)}, "amount": {"type": "number", "description": "0-1, default 0.5"},
+          "at": {"type": "integer", "description": "punch_in: frame within the clip"}}, "required": ["type"]}},
+       "focus": dict(POINT, description="[x, y] a zoom goes towards, 0-1"), "confirm": CONFIRM}, ["item_id", "effects"]),
+    T("remove_look", "Undo edit__grade (back to the earlier colour version) or edit__add_effect. Leaves anyone else's work alone.",
+      {"item_ids": IDS, "what": {"type": "string", "enum": ["grade", "effect"]}, "confirm": CONFIRM}, ["item_ids", "what"]),
+    T("rough_cut", "Make a NEW timeline from one media-pool clip without its silences, split at scene changes, or from ranges you give. "
+      "The open timeline is untouched. Preview lists the pieces and the longest pauses removed.",
+      {"clip": S, "mode": {"type": "string", "enum": ["silence", "scenes"]}, "keep": {"type": "array", "items": POINT,
+       "description": "[[start, end], ...] in seconds, instead of a mode"}, "min_duration": {"type": "number", "description":
+       "shortest silence to cut, seconds, default 0.7"}, "noise_db": N, "padding": N, "threshold": N, "name": S, "confirm": CONFIRM}, ["clip"]),
     T("qc_file", "Quality check a rendered file: loudness (LUFS, true peak), black frames, frozen frames, silence.",
       {"path": S}, ["path"]),
     T("batch", "Run several edit__ tools in order with one backup, stopping at the first failure. Each operation is "
@@ -349,12 +377,18 @@ def find_media(a):
                                           for m in hits[:limit]]}
 
 
+def _unique(pattern="%Y%m%d-%H%M%S"):
+    """A time stamp for names that must not repeat, even for two edits within one second."""
+    now = time.time()
+    return time.strftime(pattern, time.localtime(now)) + f"-{int(now * 1000) % 1000:03d}"
+
+
 def snapshot_timeline(a):
     current = _state()["timeline"]
     if not current:
         return _blocked("no current timeline")
     global _backup
-    name = f"{current} {a.get('label') or 'backup'} {time.strftime('%Y%m%d-%H%M%S')}"
+    name = f"{current} {a.get('label') or 'backup'} {_unique()}"
     _b("duplicate_timeline", name=name)  # Resolve makes the copy current
     _backup = name
     _b("set_current_timeline", name=current)  # the bridge retries until Resolve stays on it
@@ -430,8 +464,13 @@ def place_clips(a):
 
 
 # ---------- settings-preserving replace (move and trim) ----------
+def _has_fusion(d):
+    """Whether Fusion does something on a clip. An older bridge reports only the number of compositions."""
+    return bool(d.get("fusion_comps") if d.get("fusion_tools") is None else d["fusion_tools"])
+
+
 REFUSE_REASONS = [
-    (lambda d: d.get("fusion_comps"), "it has a Fusion composition, which can't be copied"),
+    (_has_fusion, "it has a Fusion composition, which can't be copied"),
     (lambda d: d.get("takes"), "it has takes, which can't be copied"),
     (lambda d: (d.get("speed") or {}).get("Percentage", 100) != 100, "it has a speed change; set speed to 100% first"),
     (lambda d: not d.get("media_id"), "it isn't a media-pool clip (title, generator or compound clip)"),
@@ -804,7 +843,7 @@ def _framing_problem(item, detail, media):
         return "it has no video file (title, generator or compound clip)"
     props = detail.get("properties") or {}
     used = [k for k in FRAMING_BLOCKERS if float(props.get(k) or 0)]
-    if detail.get("fusion_comps"):
+    if _has_fusion(detail):
         return "it has a Fusion composition, which may already move or zoom it"
     if _speed(detail) < 0:
         return "it plays in reverse"
@@ -939,6 +978,293 @@ def fix_framing(a):
                {"clips_reframed": done}, warnings, snapshot=snapshot, plan=plan)
 
 
+# ---------- colour ----------
+OURS = "RCE "  # grade versions and Fusion compositions made here start with this
+
+
+def _pictures(a, make):
+    """Runs make(item, detail, clip, frame, size) on each clip asked for. Shared by the review tools."""
+    ids, at = a.get("item_ids"), _moment(a)
+    if not ids:
+        start = _frame(a["start"]) if a.get("start") is not None else -math.inf
+        end = _frame(a["end"]) if a.get("end") is not None else math.inf
+        ids = [x["id"] for x in sorted(_items(), key=lambda x: (x["start"], x["track"]))
+               if x["track_type"] == "video" and x.get("type") != "transition" and x["start"] < end and start < x["end"]]
+    offset, limit = a.get("offset") or 0, min(a.get("limit") or 8, 12)
+    rows, skipped = [], []
+    for i, item, detail, clip, _ in _framing_clips(ids[offset:offset + limit]):
+        why = _no_picture(item, detail, clip)
+        if not why:
+            try:
+                path, source = _framing_shot(item, detail, clip, at)
+                try:
+                    rows.append(make(item, detail, clip, path, source))
+                finally:
+                    os.remove(path)
+                continue
+            except (RuntimeError, ValueError, OSError) as exc:
+                why = str(exc)
+        skipped.append({"id": i, "name": (item or {}).get("name"), "reason": why})
+    report = {"skipped": skipped}
+    if offset + limit < len(ids):
+        report["next_offset"] = offset + limit
+    return rows, report
+
+
+def _no_picture(item, detail, clip):
+    if not item:
+        return "timeline item not found"
+    if not detail.get("media_id") or not (clip or {}).get("path"):
+        return "it has no video file (title, generator or compound clip)"
+    return "it plays in reverse" if _speed(detail) < 0 else None
+
+
+def _graded(info):
+    """Why a new grade could cover up work on this clip, or None."""
+    if not info.get("known") or not info.get("nodes"):
+        return "its grade can't be read, so it might already have one"
+    if (info.get("version") or "").startswith(OURS):
+        return None
+    if len(info["nodes"]) > 1 or any(n.get("tools") or n.get("lut") for n in info["nodes"]):
+        return "it already has a grade of its own; adjust it on the Color page, or make a new version there first"
+    return None
+
+
+def review_color(a):
+    images = []
+
+    def make(item, detail, clip, path, source):
+        images.append({"label": f"{item['name']} at {_tc(item['start'])} (id {item['id']}), ungraded source",
+                       "data": framing.render(path, source, source, [dict(framing.PLAIN)], grid=False)})
+        return {"id": item["id"], "name": item["name"], "in": _tc(item["start"]), **effects.measure(effects.pixels(path))}
+    rows, report = _pictures(a, make)
+    info = {g["id"]: g for g in _list(_b("grade_info", item_ids=[r["id"] for r in rows])["items"])} if rows else {}
+    for i, words in effects.outliers(rows).items():
+        rows[i]["differs"] = words
+    for r in rows:
+        r.pop("mean"), r.pop("spread")
+        r["already_graded"] = _graded(info.get(r["id"], {}))
+    return {"measured": "the source files, before any grade in Resolve", "clips": rows, **report, "_images": images}
+
+
+def _number(d, key, low, high, default):
+    v = d.get(key)
+    if v is None:
+        return default
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not low <= v <= high:
+        raise ValueError(f"{key} must be a number from {low} to {high}")
+    return float(v)
+
+
+def _real_frames(shots):
+    """What Resolve itself shows at [(label, timeline frame)], and back to where the playhead was."""
+    images, was = [], (_state() or {}).get("current_timecode")
+    try:
+        for label, frame in shots:
+            path = _b("export_frame", timecode=_tc(frame))["path"]
+            images.append({"label": label, "data": framing.shrink(path)})
+    except Exception as exc:  # pictures are a bonus; the edit itself is done
+        images.append({"label": f"no picture from Resolve: {exc}", "data": None})
+    if was:
+        _b("goto_timecode", timecode=was)
+    return [i for i in images if i["data"]]
+
+
+def grade(a):
+    at, fixes = _moment(a), a["fixes"]
+    if not 1 <= len(fixes) <= 12 or len({f["item_id"] for f in fixes}) != len(fixes):
+        return _blocked("give 1 to 12 fixes, one per clip")
+    ids = [f["item_id"] for f in fixes]
+    refs = [f["match_to"] for f in fixes if f.get("match_to")]
+    info = _b("grade_info", item_ids=ids)
+    if "yrgb" not in str(info.get("color_science") or "").lower() or "managed" in str(info.get("color_science")).lower():
+        return _blocked(f"the project uses {info.get('color_science')} colour management, where these numbers would not mean the same")
+    graded = {g["id"]: g for g in _list(info["items"])}
+    plan, images, reference = [], [], {}
+    try:
+        for i, item, detail, clip, _ in _framing_clips(refs):
+            why = _no_picture(item, detail, clip)
+            if why:
+                raise ValueError(f"match_to {i}: {why}")
+            path, _ = _framing_shot(item, detail, clip, at)
+            try:
+                reference[i] = effects.measure(effects.pixels(path))
+            finally:
+                os.remove(path)
+        for fix, (i, item, detail, clip, _) in zip(fixes, _framing_clips(ids)):
+            name = (item or {}).get("name") or i
+            why = _no_picture(item, detail, clip) or _graded(graded.get(i, {}))
+            if why:
+                return _blocked(f"{name}: {why}")
+            try:
+                if fix.get("look") is not None and fix["look"] not in effects.LOOKS:
+                    raise ValueError(f"look must be one of {', '.join(effects.LOOKS)}")
+                wanted = {"neutral": _points(fix, "neutral", 2), "exposure": _number(fix, "exposure", -2, 2, 0),
+                          "contrast": _number(fix, "contrast", -0.5, 1, 0), "warmth": _number(fix, "warmth", -3, 3, 0),
+                          "saturation": _number(fix, "saturation", 0, 3, 1), "look": fix.get("look"),
+                          "strength": _number(fix, "strength", 0, 1, 1), "match": reference.get(fix.get("match_to"))}
+                path, source = _framing_shot(item, detail, clip, at)
+                try:
+                    cdl = effects.grade(effects.pixels(path), **wanted)
+                    if cdl == effects.NEUTRAL:
+                        raise ValueError("nothing to change; give neutral, exposure, contrast, warmth, saturation, look or match_to")
+                    if not a.get("confirm"):
+                        images.append({"label": f"{name}: before | after (approximate)", "data": framing.render(
+                            path, source, source, [dict(framing.PLAIN)] * 2, grid=False, last_filter=effects.cdl_filter(cdl))})
+                finally:
+                    os.remove(path)
+            except (RuntimeError, ValueError, OSError) as exc:
+                return _blocked(f"{name}: {exc}")
+            plan.append({"id": i, "name": name, "at": _tc(item["start"]), "middle": item["start"] + int(at * item["duration"]),
+                         "cdl": cdl, "version": graded[i].get("version")})
+    except ValueError as exc:
+        return _blocked(str(exc))
+    shown = [{k: p[k] for k in ("id", "name", "at", "cdl")} for p in plan]
+    if not a.get("confirm"):
+        return {**_preview(shown, ["the after picture is calculated from the source file; log footage and LUTs will look different",
+                                   "goes into a new colour version, so the present one stays; edit__remove_look goes back to it"]),
+                "_images": images}
+    snapshot, done, version = _backup_first(a, "before grade"), 0, OURS + _unique("%H%M%S")
+    for p in plan:
+        text = {k: " ".join(f"{v:g}" for v in p["cdl"][k]) for k in ("slope", "offset", "power")}
+        done += bool(_b("apply_cdl", item_id=p["id"], version=version, saturation=f"{p['cdl']['saturation']:g}", **text).get("ok"))
+    now = {g["id"]: g for g in _list(_b("grade_info", item_ids=ids)["items"])}
+    ok = done == len(plan) and all(now[i].get("version") == version and any(n.get("tools") for n in now[i]["nodes"]) for i in ids)
+    return {**_op("success" if ok else "partial" if done else "failed", None if ok else False, {"clips_graded": done},
+                  ["look at the pictures: Resolve reports that a grade is there, but not its values"], snapshot=snapshot,
+                  version=version, plan=shown),
+            "_images": _real_frames([(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:4]])}
+
+
+# ---------- Fusion effects ----------
+def add_effect(a):
+    (i, item, detail, clip, problem), = _framing_clips([a["item_id"]])
+    name = (item or {}).get("name") or i
+    why = _no_picture(item, detail, clip)
+    if not why and _has_fusion(detail):
+        why = "it already has a Fusion composition"
+    if not why and _speed(detail) != 100:
+        why = "it has a speed change"
+    fps, _, _ = _clock()
+    if not why and abs(float(parse_fps(clip.get("fps"))) - float(fps)) > 0.01:
+        why = "its frame rate differs from the timeline"
+    if why:
+        return _blocked(f"{name}: {why}")
+    focus = _points(a, "focus", 2) or (0.5, 0.5)
+    for e in a["effects"]:
+        if e.get("type") not in effects.FX_NAMES:
+            return _blocked(f"effect type must be one of {', '.join(effects.FX_NAMES)}")
+        _number(e, "amount", 0, 1, 0.5)
+    if not a["effects"] or item["duration"] < 4:
+        return _blocked("give at least one effect, on a clip of 4 frames or more")
+    nodes, view = effects.fx_nodes(a["effects"], item["duration"], focus)
+    last = item["duration"] - 1
+    moments = sorted({0, last // 2, last})
+    if not a.get("confirm"):
+        images = []
+        for f in moments:
+            path, source = _framing_shot(item, detail, clip, f / item["duration"])
+            try:
+                z, x, y = view(f)
+                images.append({"label": f"{name}, frame {f} (approximate)", "data": framing.render(
+                    path, source, source, [{"zoom": z, "pan": x * source[0], "tilt": y * source[1], "angle": 0.0}], grid=False,
+                    last_filter=effects.fx_filter(a["effects"]))})
+            finally:
+                os.remove(path)
+        return {**_preview({"item": name, "at": _tc(item["start"]), "effects": a["effects"]}, [
+            "do this last: move_item, trim_item and fix_framing refuse a clip with an effect on it until edit__remove_look",
+            "applied before any zoom or position set on the Edit page", "playback may be slow until Resolve has cached it"]), "_images": images}
+    snapshot = _backup_first(a, "before effect")
+    _b("add_fx", item_id=i, name=a["effects"][0]["type"], nodes=nodes)
+    invalidate()
+    comps = _b("fx_info", item_ids=[i], frames=moments)[0]["comps"]
+    moving = any("Size" in n.get("keys", {}) or "Size" in n.get("inputs", {}) for n in nodes)
+    ok = len(comps) == 1 and comps[0]["name"].startswith(OURS) and (not moving or all(
+        s is not None and abs(s - view(f)[0]) < 0.01 for s, f in zip(comps[0].get("size") or [None] * 3, moments)))
+    return {**_op("success" if ok else "partial", ok, {"effects_added": len(a["effects"])}, [], snapshot=snapshot, item_id=i),
+            "_images": _real_frames([(f"{name}, frame {f}, in Resolve now", item["start"] + f) for f in moments])}
+
+
+def remove_look(a):
+    ids, what = a["item_ids"], a.get("what")
+    if what not in ("grade", "effect"):
+        return _blocked("what must be grade or effect")
+    items = {x["id"]: x["name"] for x in _items()}
+    todo = []
+    if what == "grade":
+        for g in _list(_b("grade_info", item_ids=ids)["items"]):
+            back = [v for v in _list(g.get("versions")) if not v.startswith(OURS)]
+            if not (g.get("version") or "").startswith(OURS) or not back:
+                return _blocked(f"{items.get(g['id'])}: its grade was not made by edit__grade")
+            todo.append({"id": g["id"], "name": items.get(g["id"]), "back_to_version": back[-1]})
+    else:
+        for f in _list(_b("fx_info", item_ids=ids)):
+            comps = _list(f.get("comps"))
+            if len(comps) != 1 or not comps[0]["name"].startswith(OURS) or not comps[0]["tools"]:
+                return _blocked(f"{items.get(f['id'])}: it has no effect made by edit__add_effect")
+            todo.append({"id": f["id"], "name": items.get(f["id"]), "removes": comps[0]["name"], "tools": comps[0]["tools"]})
+    if not a.get("confirm"):
+        return _preview(todo, ["a backup timeline is made first"])
+    snapshot, done = _backup_first(a, "before remove"), 0
+    for t in todo:
+        done += bool(_b("load_version", item_id=t["id"], name=t["back_to_version"]).get("ok") if what == "grade"
+                     else _b("remove_fx", item_id=t["id"], tools=t["tools"]).get("ok"))
+    return _op("success" if done == len(todo) else "partial" if done else "failed", done == len(todo), {"clips_restored": done}, snapshot=snapshot)
+
+
+# ---------- rough cut ----------
+def rough_cut(a):
+    clip, mode = _clip(a["clip"]), a.get("mode") or "silence"
+    fps, _, _ = _clock()
+    if not clip.get("path"):
+        return _blocked("that media-pool item has no file")
+    if abs(float(parse_fps(clip.get("fps"))) - float(fps)) > 0.01:
+        return _blocked("the clip's frame rate differs from the timeline, so cuts would drift")
+    length = int(float(clip.get("frames") or 0)) / float(fps)
+    warnings = []
+    if a.get("keep"):
+        ranges = sorted([float(s), float(e)] for s, e in a["keep"])
+        if any(e <= s or s < 0 or s >= length for s, e in ranges) or any(p[1] > q[0] for p, q in zip(ranges, ranges[1:])):
+            return _blocked("keep needs [start, end] seconds inside the clip that don't overlap")
+        gaps = []
+    elif mode == "silence":
+        gaps = M.run_media_tool("detect_silence", {"path": clip["path"], "noise_db": _number(a, "noise_db", -90, 0, -35),
+                                                   "min_duration": _number(a, "min_duration", 0.2, 10, 0.7)})["silence_intervals"]
+        ranges = effects.keep_ranges(length, gaps, _number(a, "padding", 0, 2, 0.15))
+        warnings.append("cuts follow loudness only: a pause can be a reaction or good timing, so check the longest ones")
+    elif mode == "scenes":
+        gaps, points = [], [0.0, *effects.scene_changes(clip["path"], _number(a, "threshold", 0.05, 0.95, 0.3)), length]
+        ranges = [[s, e] for s, e in zip(points, points[1:]) if e > s]
+    else:
+        return _blocked("mode must be silence or scenes")
+    total = int(float(clip["frames"]))
+    frames = [[seconds_to_frames(s, fps), min(total, seconds_to_frames(e, fps))] for s, e in ranges]
+    frames = [r for r in frames if r[1] > r[0]]
+    if not frames:
+        return _blocked("nothing would be left to keep")
+    if len(frames) > 500:
+        return _blocked(f"that makes {len(frames)} pieces; raise min_duration or threshold")
+    kept = sum(e - s for s, e in frames)
+    name = a.get("name") or f"{os.path.splitext(clip['name'])[0]} rough cut {_unique('%m%d-%H%M%S')}"
+    if name in _list(_b("list_timelines")):
+        return _blocked(f"a timeline named {name} exists already")
+    longest = sorted(({"at": round(g["start"], 2), "seconds": round((length if g["end"] is None else g["end"]) - g["start"], 2)} for g in gaps),
+                     key=lambda g: -g["seconds"])[:5]
+    plan = {"pieces": len(frames), "keeps_seconds": round(kept / float(fps), 1), "removes_seconds": round((total - kept) / float(fps), 1),
+            "first_pieces": [[round(s / float(fps), 2), round(e / float(fps), 2)] for s, e in frames[:15]], "longest_pauses_removed": longest}
+    if not a.get("confirm"):
+        return _preview(plan, warnings + ["makes a new timeline; the open one is not touched"])
+    out = _b("cut_to_new_timeline", clip=clip["id"], name=name, ranges=frames)
+    at, want = 0, []
+    for s, e in frames:
+        want.append([at, e - s, s])
+        at += e - s
+    kinds = [k for k in ("video", "audio") if k in (clip.get("type") or "").lower()] or ["video"]
+    ok = all(_list(out.get(k)) == want for k in kinds)
+    return _op("success" if ok else "partial", ok, {"created_timeline": name, "pieces": len(frames)},
+               warnings + ([] if ok else ["not every piece landed where planned: compare before using it"]), plan=plan)
+
+
 # ---------- audio analysis ----------
 def onsets(samples, rate, hop=512, min_gap=0.25):
     """Energy-flux onset times in seconds. Works best on percussive audio."""
@@ -1042,6 +1368,17 @@ def _segments(a):
     return split_segments(M.run_media_tool("transcribe_audio", args)["segments"], a.get("max_chars") or 42)
 
 
+def caption_keys(animation, frames, first, last, size):
+    """Text+ keys for one card. A line that continues on the next card only comes in on its first and leaves on its last."""
+    if animation not in ("fade", "pop") or frames < 6:
+        return {}
+    n = min(6, frames // 3)
+    if animation == "fade":
+        keys = ([[0, 0.0], [n, 1.0]] if first else [[0, 1.0]]) + ([[frames - 1 - n, 1.0], [frames - 1, 0.0]] if last else [[frames - 1, 1.0]])
+        return {"Opacity1": keys}
+    return {"Size": [[0, 0.6 * size], [n - 1, 1.08 * size], [n + 3, size]]} if first and frames > n + 3 else {}
+
+
 def caption_cards(segments, fps, base, timeline, stamp=""):
     """Timeline names must be unique in a project, so each run's cards carry a time stamp."""
     cards, timeline = [], f"{timeline} {stamp}".strip()
@@ -1059,7 +1396,7 @@ def add_captions(a):
     segments = _segments(a)
     fps, _, state = _clock()
     base = _frame(a["record"]) if a.get("record") is not None else state["timeline_start_frame"]
-    cards = caption_cards(segments, fps, base, state["timeline"], time.strftime("%m%d-%H%M%S"))
+    cards = caption_cards(segments, fps, base, state["timeline"], _unique("%m%d-%H%M%S"))
     preview = [{"at": _tc(c["record_frame"]), "frames": c["frames"], "text": c["text"]} for c in cards]
     if a.get("dry_run") or not a.get("confirm") or not cards:
         return _preview({"captions": preview[: a.get("limit") or 20], "count": len(cards), "bin": CAPTION_BIN},
@@ -1073,6 +1410,11 @@ def add_captions(a):
         if hit:
             return _blocked(f"V{track} is busy at {_tc(hit['start'])}; leave track_index out to use a new track")
     style = {k: a[k] for k in ("font", "size", "y") if k in a}
+    if a.get("animation") not in (None, "none"):
+        style.setdefault("size", 0.08)
+        for n, c in enumerate(cards):
+            before, goes_on = n and cards[n - 1]["name"].endswith("+"), c["name"].endswith("+")
+            c["keys"] = caption_keys(a["animation"], c["frames"], not before, not goes_on, style["size"])
     r = _b("add_title_cards", cards=cards, folder=a.get("folder") or CAPTION_BIN, track_index=track, **style)
     invalidate()
     placed = _list(r.get("placed"))
@@ -1093,7 +1435,7 @@ def to_srt(segments):
 
 
 def _output(a, suffix):
-    output = a.get("output") or os.path.join(M.DIR, f"export_{time.strftime('%Y%m%d-%H%M%S')}{suffix}")
+    output = a.get("output") or os.path.join(M.DIR, f"export_{_unique()}{suffix}")
     if os.path.exists(output):
         raise FileExistsError(f"refusing to overwrite {output}")
     return output
@@ -1228,8 +1570,9 @@ HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_ran
             "set_speed": set_speed, "copy_grade": copy_grade, "add_markers": add_markers,
             "add_audio_markers": add_audio_markers, "add_captions": add_captions, "export_srt": export_srt,
             "export_timeline": export_timeline, "review_framing": review_framing,
-            "fix_framing": fix_framing, "qc_file": qc_file, "batch": batch, "audit_log": audit_log}
-READ_ONLY = {"doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file", "review_framing"}
+            "fix_framing": fix_framing, "review_color": review_color, "grade": grade,
+            "add_effect": add_effect, "remove_look": remove_look, "rough_cut": rough_cut, "qc_file": qc_file, "batch": batch, "audit_log": audit_log}
+READ_ONLY = {"doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file", "review_framing", "review_color"}
 CONFIRMED = {t["name"] for t in TOOLS if "confirm" in t["inputSchema"]["properties"]}
 DRY_RUN = {t["name"] for t in TOOLS if "dry_run" in t["inputSchema"]["properties"]}
 

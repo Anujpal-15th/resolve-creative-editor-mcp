@@ -13,6 +13,7 @@ import mcp_server as M
 
 MAX_TILT = 15  # degrees; more than this is nearly always a deliberate Dutch angle
 WIDTH = 640  # preview pixels per picture
+PLAIN = {"zoom": 1.0, "pan": 0.0, "tilt": 0.0, "angle": 0.0}
 
 
 def _turn(x, y, degrees):
@@ -108,8 +109,9 @@ def source_frame(path, seconds):
         raise
 
 
-def render(frame, source, size, views, grid=True):
-    """JPEG bytes: the frame as the timeline would show it, one picture per view, side by side."""
+def render(frame, source, size, views, grid=True, last_filter=""):
+    """JPEG bytes: the frame as the timeline would show it, one picture per view, side by side. last_filter is extra
+    FFmpeg work on the last picture, such as a grade."""
     k = WIDTH / size[0]
     w, h = WIDTH, round(size[1] * k / 2) * 2
     fw, fh = fit(source, size)
@@ -121,11 +123,21 @@ def render(frame, source, size, views, grid=True):
         # 2 px of bleed hides rounding at the edges
         parts.append(f"[i{n}]scale={math.ceil(fw * v['zoom'] * k) + 2}:{math.ceil(fh * v['zoom'] * k) + 2},format=rgb24,"
                      f"rotate={a:.6f}:ow=rotw({a:.6f}):oh=roth({a:.6f}):c=black[s{n}]")
-        parts.append(f"[b{n}][s{n}]overlay=x=(W-w)/2+{v['pan'] * k:.3f}:y=(H-h)/2-({v['tilt'] * k:.3f}):format=rgb{lines}[o{n}]")
+        parts.append(f"[b{n}][s{n}]overlay=x=(W-w)/2+{v['pan'] * k:.3f}:y=(H-h)/2-({v['tilt'] * k:.3f}):format=rgb{lines}"
+                     + (f",{last_filter},format=rgb24" if last_filter and n == len(views) - 1 else "") + f"[o{n}]")
     names = "".join(f"[o{n}]" for n in range(len(views)))
     parts.append(f"{names}hstack={len(views)}[out]" if len(views) > 1 else f"{names}null[out]")
     proc = subprocess.run([M._binary("ffmpeg", "FFMPEG"), "-nostdin", "-v", "error", "-i", frame, "-filter_complex", ";".join(parts),
                            "-map", "[out]", "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", "-"], capture_output=True, timeout=60)
     if proc.returncode or not proc.stdout:
         raise RuntimeError(proc.stderr.decode("utf-8", "replace")[-1000:] or "FFmpeg made no preview")
+    return proc.stdout
+
+
+def shrink(path):
+    """A picture file as small JPEG bytes."""
+    proc = subprocess.run([M._binary("ffmpeg", "FFMPEG"), "-nostdin", "-v", "error", "-i", path, "-vf", f"scale={WIDTH}:-2", "-frames:v", "1",
+                           "-q:v", "4", "-f", "mjpeg", "-"], capture_output=True, timeout=60)
+    if proc.returncode or not proc.stdout:
+        raise RuntimeError("the exported frame could not be read")
     return proc.stdout

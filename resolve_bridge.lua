@@ -777,6 +777,7 @@ function OPS.probe_api(a)
   return out
 end
 
+local fx_tools  -- defined with the Fusion operations
 local function item_detail(it)
   local mp = try(it, "GetMediaPoolItem")
   local linked = {}
@@ -784,7 +785,7 @@ local function item_detail(it)
   return { id = it:GetUniqueId(), name = it:GetName(), type = try(it, "GetType"), media_id = mp and try(mp, "GetMediaId"),
            properties = try(it, "GetProperty"), speed = try(it, "GetSpeed"), fades = try(it, "GetFades"),
            enabled = try(it, "GetClipEnabled"), color = try(it, "GetClipColor"), flags = each(try(it, "GetFlagList")),
-           markers = by_frame(try(it, "GetMarkers")), fusion_comps = try(it, "GetFusionCompCount"), takes = try(it, "GetTakesCount"),
+           markers = by_frame(try(it, "GetMarkers")), fusion_comps = try(it, "GetFusionCompCount"), fusion_tools = (try(it, "GetFusionCompCount") or 0) > 0 and fx_tools(it) or 0, takes = try(it, "GetTakesCount"),
            source_start = try(it, "GetSourceStartFrame"), source_end = try(it, "GetSourceEndFrame"), linked = linked }
 end
 
@@ -875,6 +876,180 @@ function OPS.copy_grade(a)
   return { ok = find_item(a.from_id):CopyGrades(find_items(a.to_ids)) and true or false }
 end
 
+-- ---------- grades ----------
+-- What is already on a clip's grade, so a new one never replaces work: tools and LUT per node, and colour versions.
+function OPS.grade_info(a)
+  local out = {}
+  for i, it in ipairs(find_items(a.item_ids)) do
+    local g = try(it, "GetNodeGraph")
+    local n = g and try(g, "GetNumNodes")
+    local nodes = {}
+    for k = 1, n or 0 do nodes[k] = { tools = each(try(g, "GetToolsInNode", k)), lut = try(g, "GetLUT", k) or "" } end
+    local v = try(it, "GetCurrentVersion")
+    out[i] = { id = it:GetUniqueId(), nodes = nodes, known = g ~= nil and n ~= nil and type(g.GetToolsInNode) ~= "nil",
+               version = type(v) == "table" and v.versionName or nil, versions = each(try(it, "GetVersionNameList", 0)) }
+  end
+  return { items = out, color_science = proj():GetSetting("colorScienceMode") }
+end
+
+-- One CDL on node 1. With a version name it goes into a new colour version, so the old one stays available.
+function OPS.apply_cdl(a)
+  local it, version = find_item(a.item_id), false
+  if a.version then
+    version = try(it, "AddVersion", a.version, 0) and true or false
+    if not version then error("Resolve did not add a colour version, so the grade was not changed", 0) end
+  end
+  local ok = it:SetCDL({ NodeIndex = "1", Slope = a.slope, Offset = a.offset, Power = a.power, Saturation = a.saturation })
+  return { ok = ok and true or false, new_version = version }
+end
+
+function OPS.load_version(a)
+  local it = find_item(a.item_id)
+  local ok = it:LoadVersionByName(a.name, 0)
+  local v = try(it, "GetCurrentVersion")
+  return { ok = ok and type(v) == "table" and v.versionName == a.name or false }
+end
+
+-- ---------- Fusion effects on a clip ----------
+-- Builds one composition as a straight chain MediaIn1 -> nodes -> MediaOut1 from a fixed list of tools. Keys are
+-- { frame, value } or { frame, x, y } counted from the start of the clip.
+local FX = { Transform = true, Blur = true, BrightnessContrast = true, EllipseMask = true }
+local FX_PREFIX = "RCE "
+
+-- Tools besides the media in and out, over all compositions. An empty composition changes nothing.
+function fx_tools(it)
+  local n = 0
+  for _, name in ipairs(each(it:GetFusionCompNameList())) do
+    local comp = it:GetFusionCompByName(name)
+    if not comp then return 1 end  -- unreadable: treat as somebody's work
+    for _, tool in pairs(comp:GetToolList(false) or {}) do if tool.ID ~= "MediaIn" and tool.ID ~= "MediaOut" then n = n + 1 end end
+  end
+  return n
+end
+
+-- Resolve refuses to delete a clip's last composition, so an empty one takes its place.
+local function drop_comp(it, name)
+  if it:GetFusionCompCount() == 1 and not it:AddFusionComp() then return false end
+  return it:DeleteFusionCompByName(name) and true or false
+end
+
+local function spline(owner, input, keys, column, first)
+  owner:AddModifier(input, "BezierSpline")
+  local s = owner[input]:GetConnectedOutput():GetTool()
+  local points = {}
+  for i, k in ipairs(keys) do
+    local f, v, before, after = first + k[1], k[column], keys[i - 1], keys[i + 1]
+    points[f] = { v }
+    -- Level handles a third of the way, measured from the key itself: eases in and out.
+    if after then points[f].RH = { (after[1] - k[1]) / 3, 0 } end
+    if before then points[f].LH = { -(k[1] - before[1]) / 3, 0 } end
+  end
+  s:SetKeyFrames(points, true)  -- true: replaces the key AddModifier leaves at the playhead
+end
+
+local function animate(tool, input, keys, first)
+  if keys[1][3] == nil then return spline(tool, input, keys, 2, first) end
+  tool:AddModifier(input, "XYPath")
+  local xy = tool[input]:GetConnectedOutput():GetTool()
+  spline(xy, "X", keys, 2, first)
+  spline(xy, "Y", keys, 3, first)
+end
+
+function OPS.add_fx(a)
+  local it = find_item(a.item_id)
+  if fx_tools(it) > 0 or it:GetFusionCompCount() > 1 then error("this clip already has a Fusion composition", 0) end
+  local empty = each(it:GetFusionCompNameList())[1]
+  for _, n in ipairs(a.nodes) do
+    if not FX[n.tool] or (n.mask and not FX[n.mask.tool]) then error("tool not allowed: " .. tostring(n.tool), 0) end
+  end
+  local comp = it:AddFusionComp()
+  if not comp then error("Resolve did not add a Fusion composition", 0) end
+  local names = {}
+  for _, name in ipairs(each(it:GetFusionCompNameList())) do if name ~= empty then names[#names + 1] = name end end
+  local ok, err = pcall(function()
+    local first = comp:GetAttrs().COMPN_RenderStartTime
+    local source, sink = comp:FindTool("MediaIn1"), comp:FindTool("MediaOut1")
+    if not source or not sink or not first then error("unexpected new composition", 0) end
+    local function build(n)
+      local tool = comp:AddTool(n.tool, -32768, -32768)
+      if not tool then error("Fusion did not add " .. n.tool, 0) end
+      for k, v in pairs(n.inputs or {}) do tool:SetInput(k, v) end
+      for k, keys in pairs(n.keys or {}) do animate(tool, k, keys, first) end
+      return tool
+    end
+    local last = source
+    for _, n in ipairs(a.nodes) do
+      local tool = build(n)
+      tool:ConnectInput("Input", last)
+      if n.mask then tool:ConnectInput("EffectMask", build(n.mask)) end
+      last = tool
+    end
+    sink:ConnectInput("Input", last)
+    if not it:RenameFusionCompByName(names[1], FX_PREFIX .. a.name) then error("could not name the composition", 0) end
+    if empty and not it:DeleteFusionCompByName(empty) then error("could not replace the empty composition", 0) end
+  end)
+  if not ok then  -- this one is ours, so take it away again
+    drop_comp(it, names[1])
+    error(tostring(err) .. (fx_tools(it) > 0 and "; the unfinished composition could not be removed" or ""), 0)
+  end
+  return OPS.fx_info({ item_ids = { a.item_id } })[1]
+end
+
+-- Compositions on clips with their tools, and the value of any keyed input at the frames asked for.
+function OPS.fx_info(a)
+  local out = {}
+  for i, it in ipairs(find_items(a.item_ids)) do
+    local comps = {}
+    for k, name in ipairs(each(it:GetFusionCompNameList())) do
+      local tools, comp = {}, it:GetFusionCompByName(name)
+      for _, tool in pairs(comp and comp:GetToolList(false) or {}) do
+        if tool.ID ~= "MediaIn" and tool.ID ~= "MediaOut" then tools[#tools + 1] = tool.ID end
+      end
+      table.sort(tools)
+      comps[k] = { name = name, tools = tools }
+      local first = comp and comp:GetAttrs().COMPN_RenderStartTime
+      if a.frames and first then
+        local tool = comp:FindToolByID("Transform")
+        comps[k].size = {}
+        for j, f in ipairs(a.frames) do comps[k].size[j] = tool and tool:GetInput("Size", first + f) or nil end
+      end
+    end
+    out[i] = { id = it:GetUniqueId(), comps = comps }
+  end
+  return out
+end
+
+-- Deletes only a composition this connector made, and only if nobody added other tools to it since.
+function OPS.remove_fx(a)
+  local it = find_item(a.item_id)
+  local info = OPS.fx_info({ item_ids = { a.item_id } })[1].comps
+  if #info ~= 1 or info[1].name:sub(1, #FX_PREFIX) ~= FX_PREFIX then error("this clip has no effect made by this tool", 0) end
+  if table.concat(info[1].tools, ",") ~= table.concat(a.tools, ",") then error("the composition was changed since; remove it by hand", 0) end
+  return { ok = drop_comp(it, info[1].name) and fx_tools(it) == 0 }
+end
+
+-- ---------- rough cut ----------
+-- Makes a new timeline from ranges of one clip in a single step and comes back; the open timeline is not touched.
+function OPS.cut_to_new_timeline(a)
+  local p, home, c = proj(), tl(), find_clip(a.clip)
+  local t = pool():CreateEmptyTimeline(a.name)
+  if not t then error("Resolve refused to create timeline " .. tostring(a.name) .. " (name already used?)", 0) end
+  local out = {}
+  local ok, err = pcall(function()
+    go_to_timeline(a.name)
+    local list = {}
+    for i, r in ipairs(a.ranges) do list[i] = { mediaPoolItem = c, startFrame = r[1], endFrame = r[2] } end
+    pool():AppendToTimeline(list)
+    for _, kind in ipairs({ "video", "audio" }) do
+      out[kind] = {}
+      for i, it in ipairs(each(t:GetItemListInTrack(kind, 1))) do out[kind][i] = { it:GetStart() - t:GetStartFrame(), it:GetDuration(), it:GetLeftOffset() } end
+    end
+  end)
+  go_to_timeline(home:GetName())
+  if not ok then error("timeline " .. a.name .. " was made but not filled: " .. tostring(err), 0) end
+  return out
+end
+
 function OPS.audio_modes() return tl():GetNormalizeAudioModes() or {} end
 
 function OPS.normalize_audio(a)
@@ -955,6 +1130,10 @@ function OPS.add_title_cards(a)
       local tool = text_tool(title)
       tool:SetInput("StyledText", c.text)
       apply_text_style(tool, a)
+      for k, keys in pairs(c.keys or {}) do
+        if k ~= "Opacity1" and k ~= "Size" then error("title input not allowed: " .. tostring(k), 0) end
+        animate(tool, k, keys, title:GetFusionCompByIndex(1):GetAttrs().COMPN_RenderStartTime)
+      end
       local item = try(inner, "GetMediaPoolItem")
       p:SetCurrentTimeline(target)
       if not item then error("this Resolve build gives timelines no media pool item", 0) end
@@ -1040,7 +1219,7 @@ end
 -- nobody waits for any more does no harm, and its answer is ack enough.
 local READS = {}
 for _, k in ipairs({ "get_state", "list_timelines", "list_media", "list_timeline_items", "list_markers", "item_details",
-                     "list_render_presets", "render_status", "audio_modes", "probe_color", "probe_api" }) do READS[k] = true end
+                     "list_render_presets", "render_status", "audio_modes", "grade_info", "fx_info", "probe_color", "probe_api" }) do READS[k] = true end
 local function only_reads(req)
   if req.op ~= "batch" then return READS[req.op] end
   for _, call in ipairs(req.args and req.args.calls or {}) do if not READS[call.op] then return false end end

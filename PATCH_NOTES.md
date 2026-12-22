@@ -1,5 +1,25 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Colour, Fusion effects and rough cuts (2026-12-22)
+
+- `edit__review_color` measures brightness, clipping, cast and saturation, and says which clips differ from the rest.
+- `edit__grade` builds one CDL from a neutral point, exposure, contrast, warmth, saturation, a look or a clip to match. It
+  goes into a new colour version, refuses clips that already have a grade, and returns Resolve's own frames afterwards.
+- `edit__add_effect` animates clips through Fusion: push, pull, pan, punch, shake, vignette, blur and a focus pull. Movement
+  stays inside the zoom it adds, so no edge shows. `edit__remove_look` undoes either, and only what these tools made.
+- `edit__rough_cut` makes a new timeline without a clip's silences, or split at scene changes.
+- `edit__add_captions` can fade or pop.
+- Learned from real Resolve 21.1.0.17 free: grades can be detected with `GetToolsInNode`, colour versions and Fusion
+  compositions can be scripted, a clip's last composition can't be deleted (an empty one is left, which move and trim accept),
+  and `SetKeyFrames` handles are measured from their key.
+
+## About three times faster (2026-12-22)
+
+- On real Resolve a read went from 182 to 62 ms and a timeline summary from about 550 to 77 ms. Both sides look more often
+  just after a request and relax when idle, reads are combined, and operations that change nothing skip the separate ack.
+  Most of what is left is Resolve saving its reply file, about 35 ms each time.
+- A request sent while the bridge reloads is no longer lost.
+
 ## Edits can no longer lose or misplace work (2026-12-22)
 
 Found by an adversarial review, each reproduced on a misbehaving fake Resolve first (`tests/test_edit_safety.py`).
