@@ -77,7 +77,9 @@ local function token_clip()
   return mp, clip
 end
 
-local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local HEX = {}
+for i = 0, 255 do HEX[string.char(i)] = string.format("%02x", i) end
+local function hex(s) return (s:gsub(".", HEX)) end
 local function reply(id, payload)
   local value = id .. ":" .. (payload and hex(payload) or "")
   local function write()
@@ -342,7 +344,7 @@ end
 local function clock(t)
   local base = math.floor((tonumber(tostring(t:GetSetting("timelineFrameRate")):match("[%d%.]+")) or 0) + 0.5)
   local drop = tostring(t:GetSetting("timelineDropFrameTimecode")):lower()  -- same values as _clock() in editor_tools.py
-  return base, (drop == "1" or drop == "true") and math.floor(base / 15 + 0.5) or 0
+  return base, (drop == "1" or drop == "true") and base % 30 == 0 and math.floor(base / 15 + 0.5) or 0
 end
 local function frame_to_tc(t, f)
   local base, skip = clock(t)
@@ -417,7 +419,9 @@ local function hold_target(want)
     error("project " .. tostring(p:GetName()) .. " is open, but this edit is for " .. tostring(want.project), 0)
   end
   local t = p:GetCurrentTimeline()
-  if not t or t:GetName() ~= want.timeline then go_to_timeline(want.timeline) end
+  if t and t:GetName() == want.timeline then return end
+  if want.preview then error("another timeline was opened during the preview; preview again", 0) end
+  go_to_timeline(want.timeline)
 end
 
 function OPS.list_media()
@@ -1032,23 +1036,40 @@ function OPS.batch(a)
   return out
 end
 
+-- Each reply makes Resolve save a file, about 35 ms. Operations that change nothing skip the ack: running one that
+-- nobody waits for any more does no harm, and its answer is ack enough.
+local READS = {}
+for _, k in ipairs({ "get_state", "list_timelines", "list_media", "list_timeline_items", "list_markers", "item_details",
+                     "list_render_presets", "render_status", "audio_modes", "probe_color", "probe_api" }) do READS[k] = true end
+local function only_reads(req)
+  if req.op ~= "batch" then return READS[req.op] end
+  for _, call in ipairs(req.args and req.args.calls or {}) do if not READS[call.op] then return false end end
+  return true
+end
+
 -- No delete/rename here: requests carry an id and we answer each id once. mcp_server.py deletes old files.
 local me = tostring({}):gsub("table: ", "")  -- unique per run
 fu:SetData("claude_bridge_inst", me)  -- in-memory; a newer run overwrites it and this loop exits
 local function req_id(raw) return raw and raw:match('"id"%s*:%s*"([^"]*)"') end
-local last = req_id(readreq())  -- ignore a stale request left from before this run
+-- Ignore a request left from before this run. After a reload that is the one the old copy answered, not whatever is
+-- waiting now: that may be new, and skipping it would tell its caller the bridge isn't running.
+local last = fu:GetData("claude_bridge_last") or req_id(readreq())
+fu:SetData("claude_bridge_last", nil)
 log("running (" .. (USE_PREFS and "Fusion.prefs" or "RunScript + token clip") .. " transport). Folder: " .. DIR)
 
+local quick = 0  -- short sleeps left: requests come in bursts, so look more often for about a second after one
 while fu:GetData("claude_bridge_inst") == me do
   local raw = readreq()
   local id = req_id(raw)
   local ok, req = false, nil
   if id and id ~= last then ok, req = pcall(json.decode, raw) end
   if ok and type(req) == "table" then
-    last = id
+    last, quick = id, 100
     -- The caller deletes request.lua when it gives up and is told nothing was done. So nothing may run unless the ack
     -- went out and the request is still there.
-    if reply(id) and req_id(readreq()) == id then
+    local reading = only_reads(req)
+    local told = reading or reply(id)
+    if reading or (told and req_id(readreq()) == id) then
       local good, out = pcall(function()
         local op = OPS[req.op]
         if not op then error("unknown op: " .. tostring(req.op), 0) end
@@ -1059,8 +1080,10 @@ while fu:GetData("claude_bridge_inst") == me do
       reply(id, json.encode(out))
     else
       log("skipped " .. tostring(req.op) .. ": the caller is no longer waiting")
+      if told then reply(id, json.encode({ id = id, ok = false, error = "nothing was done: the request disappeared" })) end
     end
     if reload_requested then
+      fu:SetData("claude_bridge_last", id)
       if not loadfile then  -- 21.2+: start the new copy; it takes over and this loop exits
         fu:RunScript(DIR .. "resolve_bridge.lua")
         return
@@ -1070,6 +1093,9 @@ while fu:GetData("claude_bridge_inst") == me do
       if staged then return staged() end
       return dofile(BRIDGE_FILE)
     end
+  elseif quick > 0 then
+    quick = quick - 1
+    sleep(0.01)
   else
     sleep(0.1)
   end

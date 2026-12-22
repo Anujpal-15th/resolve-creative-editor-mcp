@@ -31,6 +31,8 @@ class FakeResolve:
             self.settings[k].update(v)
 
     def __call__(self, op, args, **kw):
+        if op == "batch":
+            return {"ok": True, "result": [self(c["op"], c["args"]) for c in args["calls"]]}
         self.calls.append(op)
         if self.fail_on.get(op):
             self.fail_on[op] -= 1

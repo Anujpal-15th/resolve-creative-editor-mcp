@@ -87,7 +87,13 @@ function Timeline:DeleteClips(l) local ok = dc(self, l)
         a = {"clips": [{"clip": "a.mp4", "end_frame": 30, "record": START}]}
         self.edit("place_clips", "preview", **a)
         self.legacy("set_current_timeline", name="B")
-        self.assertIn("previewed on demo / Main", self.edit("place_clips", "blocked", **a, confirm=True)["reason"])
+        for _ in range(2):  # asking again doesn't get around it
+            self.assertIn("previewed on demo / Main", self.edit("place_clips", "blocked", **a, confirm=True)["reason"])
+        c = {"segments": [{"start": 0, "end": 1, "text": "x"}]}
+        self.legacy("set_current_timeline", name="Main")
+        self.edit("add_captions", "preview", **c, dry_run=True)
+        self.legacy("set_current_timeline", name="B")
+        self.edit("add_captions", "blocked", **c, confirm=True)
         self.assertEqual(self.layout(), [])
 
     # ---------- move and trim ----------
@@ -169,6 +175,51 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
         E._b("link_items", item_ids=[x["id"] for x in E._items() if x["track_type"] == "video"])
         self.assertIn("same track", self.edit("move_item", "blocked", item_id=i, record=START + 200, track_index=2)["reason"])
 
+    def test_errors_after_the_swap_keep_the_result_and_clean_up(self):
+        for op, n in (("link_items", 1), ("item_details", 3)):
+            with self.subTest(op=op):
+                self.start()
+                i = self.place()["id"]
+                self.nth(op, n, self.then_raise(TimeoutError("late")))
+                r = self.edit("move_item", "partial", item_id=i, record=START + 200, confirm=True)
+                self.assertIn("late", " ".join(r["_operation"]["warnings"]))
+                self.assertEqual(self.layout(), [("a1", 200, 60), ("v1", 200, 60)])
+
+    def test_unreadable_timeline_after_the_delete_says_where_the_copies_are(self):
+        self.start()
+        i = self.place()["id"]
+        real, dead = M.call_bridge, []
+
+        def call(op, args, **kw):
+            if dead and op == "batch":
+                raise TimeoutError("late")
+            r = real(op, args, **kw)
+            dead.extend([1] if op == "delete_items" else [])
+            return r
+        with mock.patch.object(M, "call_bridge", call):
+            r = self.edit("move_item", "failed", item_id=i, record=START + 200, confirm=True)
+        self.assertIn("temporary tracks V2, A2", " ".join(r["_operation"]["warnings"]))
+        self.assertTrue(r["snapshot"])
+
+    def test_a_clip_the_user_adds_during_a_move_is_kept(self):
+        self.start()
+        i = self.place()["id"]
+        real = M.call_bridge
+
+        def user_adds(do):
+            r = do()
+            real("append_clips", {"clips": [{"clip": "slow.mp4", "end_frame": 40, "record_frame": START + 200, "track_index": 2, "media_type": 1}]})
+            return r
+        self.nth("link_items", 1, user_adds)
+        self.edit("move_item", "partial", item_id=i, record=START + 200, confirm=True)
+        self.assertIn(("v2", 200, 80), self.layout())
+
+    def test_finished_edit_is_not_turned_into_an_error(self):
+        self.start()
+        self.nth("get_state", 1, self.then_raise(TimeoutError("late")))  # place_clips reads the state in a batch first
+        r = self.edit("place_clips", clips=[{"clip": "a.mp4", "end_frame": 30, "record": START}], confirm=True)
+        self.assertIn("could not be checked", " ".join(r["_operation"]["warnings"]))
+
     # ---------- settings ----------
     def test_the_fade_you_do_not_mention_is_kept(self):
         self.start()
@@ -191,6 +242,8 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
         for tool, args in (("set_enabled", {"enabled": False}), ("set_fades", {"fade_in": 5}), ("set_audio", {"volume_db": -9})):
             with self.assertRaisesRegex(RuntimeError, "not found"):
                 E.run(tool, {"item_ids": [a, "gone", b], **args})
+        with self.assertRaisesRegex(ValueError, "list of ids"):
+            E.run("set_enabled", {"item_ids": [a, None, b], "enabled": False})
         d = E._b("item_details", item_ids=[a])[0]
         self.assertEqual((d["enabled"], d["fades"]["FadeIn"]), (True, 0))
 
@@ -246,6 +299,32 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
         self.assertIn("Fusion", why)
 
     # ---------- the bridge itself ----------
+    def test_request_sent_during_a_reload_is_answered(self):
+        self.start()
+        with open(os.path.join(self.host.folder, "resolve_bridge.lua"), "w", encoding="utf-8") as f:
+            f.write((T.ROOT / "resolve_bridge.lua").read_text(encoding="utf-8"))
+        for _ in range(4):
+            self.assertTrue(M.call_bridge("reload_bridge", {})["ok"])
+            self.assertTrue(M.call_bridge("get_state", {}, timeout=5, ack_timeout=3)["ok"])
+
+    def test_every_byte_survives_the_reply(self):
+        self.start()
+        name = "".join(map(chr, range(1, 256))) + "\u65e5\U0001f3ac"
+        self.legacy("add_marker", frame=7, name=name)
+        self.assertEqual(self.legacy("list_markers")["7"]["name"], name)
+
+    def test_slow_resolve_is_not_mistaken_for_failure(self):
+        self.start("""local list_in, hide = Timeline.GetItemListInTrack, 0
+local dc = Timeline.DeleteClips
+function Timeline:DeleteClips(l) self.ghosts, self.seen = l, 0; return dc(self, l) end
+function Timeline:GetItemListInTrack(kind, i)  -- deleted clips stay listed for one more look
+  local r = list_in(self, kind, i)
+  if self.ghosts and self.seen < 2 then self.seen = self.seen + 1
+    for _, x in ipairs(self.ghosts) do if x.kind == kind and x.track == i then r[#r + 1] = x end end end
+  return r end""")
+        self.edit("move_item", item_id=self.place()["id"], record=START + 200, confirm=True)
+        self.assertEqual(self.layout(), [("a1", 200, 60), ("v1", 200, 60)])
+
     def test_nothing_runs_when_the_caller_was_told_it_did_not(self):
         self.start()
         spec = {"clips": [{"clip": "a.mp4", "end_frame": 30, "record_frame": START, "track_index": 1}]}
@@ -256,6 +335,32 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
             M.call_bridge("append_clips", spec, timeout=3, ack_timeout=1)
         os.rmdir(M.PREFS)
         self.assertEqual(self.layout(), [])
+
+    def test_only_edits_are_acknowledged_separately(self):
+        self.start()
+        sent = []
+        real = self.host.data.__class__.__setitem__
+
+        class Watch(dict):
+            def __setitem__(d, k, v):
+                if k == "claude_bridge_res":
+                    sent.append(v.endswith(":"))
+                real(d, k, v)
+        if self.version == "21.1":
+            self.host.data = Watch(self.host.data)
+            self.legacy("get_state")
+            E._items()
+            self.assertEqual(sent, [False, False], "two reads, two answers")
+            M.call_bridge("batch", {"calls": [{"op": "get_state"}, {"op": "add_marker", "args": {"frame": 3}}]})
+            self.assertEqual(sent[2:], [True, False], "a batch with an edit in it is acknowledged first")
+
+    def test_ack_that_lands_at_the_last_moment_is_honoured(self):
+        self.start()
+        spec = {"clips": [{"clip": "a.mp4", "end_frame": 30, "record_frame": START, "track_index": 1}]}
+        real = M.read_reply
+        with mock.patch.object(M, "read_reply", lambda want=None: (None, None) if os.path.exists(os.path.join(M.DIR, "request.lua")) else real(want)):
+            self.assertTrue(M.call_bridge("append_clips", spec, timeout=5, ack_timeout=0.6)["ok"])
+        self.assertEqual(len(self.layout()), 2)
 
     def test_numbers_json_cannot_carry_are_named(self):
         self.start()

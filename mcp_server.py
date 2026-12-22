@@ -214,19 +214,36 @@ def _bridge_lock(wait):
 
 def _retry_locked(action, *paths):
     """Windows refuses to replace or remove a file while Resolve has it open for reading; that lasts milliseconds."""
-    for attempt in range(20):
+    for attempt in range(25):
         try:
             return action(*paths)
         except PermissionError:
-            if attempt == 19:
+            if attempt == 24:
                 raise
-            time.sleep(0.05)
+            time.sleep(min(0.05, 0.002 * 2 ** attempt))
 
 
 def call_bridge(op, args, timeout=120, ack_timeout=15, target=None):  # Resolve can stall a few seconds (e.g. LUT rescans)
     """target {project, timeline}: the bridge makes sure that timeline is current before it runs op, or refuses."""
+    for key in ("item_ids", "to_ids"):  # a null in the middle would silently end the list in Lua
+        ids = args.get(key)
+        if ids is not None and not (isinstance(ids, list) and ids and all(isinstance(i, str) and i for i in ids)):
+            raise ValueError(f"{key} must be a non-empty list of ids")
     with _bridge_lock(timeout):  # not ack_timeout: the holder may be running a slow but healthy operation
         return _exchange(op, args, timeout, ack_timeout, target)
+
+
+def _stamp():
+    """Changes when a reply file does. We open them only then, and only once they stop changing: on Windows our open
+    handle would block Resolve from saving."""
+    out = []
+    for path in (REPLY_CSV, PREFS):
+        try:
+            st = os.stat(path)
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return out
 
 
 def _exchange(op, args, timeout, ack_timeout, target=None):
@@ -241,11 +258,17 @@ def _exchange(op, args, timeout, ack_timeout, target=None):
         f.write("local s = " + body + "\n"
                 "if fusion and fusion.SetData then fusion:SetData(\"claude_bridge_req\", s) end\n"
                 "return s\n")
+    seen = _stamp()  # taken before sending, so a reply that lands at once still counts as a change
     _retry_locked(os.replace, req_path + ".tmp", req_path)
     try:
-        start, acked = time.time(), False
-        while time.time() - start < timeout:
-            got, payload = read_reply(rid)
+        start, acked, last = time.monotonic(), False, None
+        read_at = start
+        while time.monotonic() - start < timeout:
+            now, stamp, got, payload = time.monotonic(), _stamp(), None, None
+            settled, last = stamp == last, stamp
+            if (stamp != seen and settled) or now - read_at > 0.25:  # the timed read covers coarse file times
+                seen, read_at = stamp, now
+                got, payload = read_reply(rid)
             if got == rid:
                 if payload:
                     try:
@@ -253,9 +276,16 @@ def _exchange(op, args, timeout, ack_timeout, target=None):
                     except ValueError:  # caught mid-write
                         pass
                 acked = True
-            if not acked and time.time() - start > ack_timeout:
-                raise ConnectionError(NOT_RUNNING)
-            time.sleep(0.05)
+            waited = time.monotonic() - start
+            if not acked and waited > ack_timeout:
+                with contextlib.suppress(OSError):
+                    _retry_locked(os.remove, req_path)
+                # The bridge acks before it looks for the request again. So with the request gone, no ack means it will
+                # never run; an ack that slipped in means it is running.
+                acked = any(read_reply(rid)[0] == rid or time.sleep(0.03) for _ in range(3))
+                if not acked:
+                    raise ConnectionError(NOT_RUNNING)
+            time.sleep(min(0.05, max(0.003, waited / 10)))  # quick for quick replies, relaxed for slow ones
         raise TimeoutError(f"Resolve did not answer {op} within {timeout}s. It had received the request, so it may still "
                            "finish it: check the timeline before retrying.")
     finally:

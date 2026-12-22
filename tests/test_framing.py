@@ -144,6 +144,8 @@ class FakeClips:
         self.refuse, self.scaling, self.calls, self.timelines = refuse, scaling, [], ["T"]
 
     def __call__(self, op, args, **_):
+        if op == "batch":
+            return {"ok": True, "result": [self(c["op"], c["args"]) for c in args["calls"]]}
         self.calls.append(op)
         r = {"ok": True}
         if op == "get_state":
