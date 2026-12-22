@@ -1,5 +1,58 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Colour, Fusion effects and rough cuts (2026-12-22)
+
+- `edit__review_color` measures brightness, clipping, cast and saturation, and says which clips differ from the rest.
+- `edit__grade` builds one CDL from a neutral point, exposure, contrast, warmth, saturation, a look or a clip to match. It
+  goes into a new colour version, refuses clips that already have a grade, and returns Resolve's own frames afterwards.
+- `edit__add_effect` animates clips through Fusion: push, pull, pan, punch, shake, vignette, blur and a focus pull. Movement
+  stays inside the zoom it adds, so no edge shows. `edit__remove_look` undoes either, and only what these tools made.
+- `edit__rough_cut` makes a new timeline without a clip's silences, or split at scene changes.
+- `edit__add_captions` can fade or pop.
+- Checked live on Resolve 21.1.0.17 free: grade, undo, push, pull, pan, punch, shake, vignette, focus pull, effect removal,
+  rough cut and the caption fade. **Fake Resolve only:** caption pop, matching to another clip, plain blur, and all of it on
+  21.2. Move and trim keep only the active colour version of a clip.
+- Learned from real Resolve 21.1.0.17 free: grades can be detected with `GetToolsInNode`, colour versions and Fusion
+  compositions can be scripted, a clip's last composition can't be deleted (an empty one is left, which move and trim accept),
+  and `SetKeyFrames` handles are measured from their key.
+
+## About three times faster (2026-12-22)
+
+- On real Resolve a read went from 182 to 62 ms and a timeline summary from about 550 to 77 ms. Both sides look more often
+  just after a request and relax when idle, reads are combined, and operations that change nothing skip the separate ack.
+  Most of what is left is Resolve saving its reply file, about 35 ms each time.
+- A request sent while the bridge reloads is no longer lost. On 21.2, replies over about 64 KB (long timelines) are no
+  longer mistaken for "Bridge not running".
+
+## Edits can no longer lose or misplace work (2026-12-22)
+
+Found by an adversarial review, each reproduced on a misbehaving fake Resolve first (`tests/test_edit_safety.py`).
+
+- Every edit now names its project and timeline. If another timeline was opened meanwhile, the bridge goes back before
+  acting; in another project it refuses. A confirm is refused if the preview was made on a different timeline.
+- Moving a clip with two linked audio tracks mixed them up or lost one. Each clip now gets its own temporary track.
+- A timeout, a lost grade, a refused track or a refused link during a move is now rolled back or reported, never "success".
+  Clean-up removes clips from calls that failed late, and says so if anything is left. Errors name the backup timeline.
+- The bridge skips a request whose caller has already given up, so "not running" really means nothing was done.
+- `set_fades` keeps the fade you don't mention. `copy_grade`, `set_speed` and `normalize_audio` make a backup first.
+- A move can't target a track that doesn't exist yet, and every tool checks its arguments against its schema first:
+  misspelled options, negative fades or speeds and text for numbers are refused instead of ignored.
+- Only a real `true` confirms. One unknown id stops an edit before it changes anything.
+- Also: moves before the timeline start or onto a linked clip's track, missing sound in a placement, drop-frame Text+
+  positions, track locks that were already on, captions at 24 and 60 fps, frozen clips in framing, torn audit lines,
+  a user's clip in the "Claude Bridge" bin on 21.2, and `setup.sh` stopping before it copied the bridge.
+
+## Framing tools (2026-12-22)
+
+- `edit__review_framing` returns a picture of each clip as framed now, with a rule-of-thirds grid.
+- `edit__fix_framing` puts a subject where it should be, levels a crooked line and tightens the shot, with the least zoom
+  that leaves no black edges. It shows before and after pictures, then makes a backup and reads the result back.
+- Refused: titles, compound clips, tilts over 15 degrees, and clips already using crop, flip, pitch, yaw or uneven zoom.
+- `framing.py` holds the maths and pictures and needs only FFmpeg. The Lua bridge now also reports the scaling mode.
+- Checked in real Resolve 21.1.0.17 free with marked 720p and 4K clips on a 1080p timeline: position, zoom and levelling
+  both ways landed within 3 pixels of the maths at 1080p, with no black edges. Not checked: clips with a speed change,
+  phone clips with rotation data, timelines that aren't 1080p, and other scaling modes.
+
 ## Bridge and batch safety (2026-12-21)
 
 Each fix below has an isolated test. On Resolve 21.1.0.17 free (Windows), `tests/live_resolve.py` passed 23 of 23, last

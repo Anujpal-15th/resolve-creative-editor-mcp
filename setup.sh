@@ -13,9 +13,13 @@ if [[ ! -d "$VENDOR/.git" ]]; then
 fi
 git -C "$VENDOR" fetch --depth 1 origin "$COMMIT"
 git -C "$VENDOR" checkout --detach FETCH_HEAD
-(cd "$VENDOR" && "$PYTHON" install.py --clients manual)
+# The installer also exits 1 when it can't reach Resolve, so carry on and let the note below say what is missing.
+(cd "$VENDOR" && "$PYTHON" install.py --clients manual) || true
+[[ -x "$VENDOR/venv/bin/python" ]] || echo "WARNING: upstream engine failed to install. legacy__, media__ and edit__ still work." >&2
 if [[ "$(uname)" == Darwin ]]; then UTIL="$HOME/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility"; else UTIL="$HOME/.local/share/DaVinciResolve/Fusion/Scripts/Utility"; fi
-mkdir -p "$UTIL" && cp "$ROOT/resolve_bridge.lua" "$UTIL/"
+mkdir -p "$UTIL" "$HOME/resolve-claude-bridge"
+cp "$ROOT/resolve_bridge.lua" "$UTIL/"
+cp "$ROOT/resolve_bridge.lua" "$HOME/resolve-claude-bridge/"
 echo "Note: the legacy bridge is only tested on Windows. Studio users should use the resolve__ tools."
 cat > "$ROOT/.mcp.json" <<EOF
 {

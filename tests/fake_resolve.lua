@@ -32,8 +32,45 @@ root.clips = { new_clip("a.mp4", 300, "30", "C:\\v\\a.mp4"), new_clip("slow.mp4"
 local Tool = class()
 Tool.ID = "TextPlus"
 function Tool:SetInput(k, v) self.inputs[k] = v; note(k, type(v) == "table" and (v[1] .. "," .. v[2]) or v) end
+function Tool:AddModifier(k, id) self.driven = self.driven or {}; self.driven[k] = { SetKeyFrames = function(_, p)
+  local f = {}; for at in pairs(p) do f[#f + 1] = at end; table.sort(f)
+  for i, at in ipairs(f) do f[i] = at .. "=" .. p[at][1] end; note("keys " .. k, table.concat(f, " ")) end } end
+Tool.__index = function(t, k)
+  if Tool[k] ~= nil then return Tool[k] end
+  local d = rawget(t, "driven"); return d and d[k] and { GetConnectedOutput = function() return { GetTool = function() return d[k] end } end } or nil
+end
 function Tool:GetInput(k) return self.inputs[k] end
 function Tool:GetInputList() return { { GetAttrs = function() return { INPS_ID = "Size" } end } } end
+
+-- Fusion compositions, as real 21.1 behaved: a new one holds MediaIn1 -> MediaOut1, modifiers are tools too, and
+-- SetKeyFrames handles are measured from their key.
+local Comp = class()
+local FxTool = {}
+FxTool.__index = function(t, k)
+  if FxTool[k] ~= nil then return FxTool[k] end
+  return { GetConnectedOutput = function() return { GetTool = function() return t.driven[k] end } end }
+end
+local function fx_tool(comp, id, name) return setmetatable({ ID = id, Name = name, comp = comp, inputs = {}, driven = {}, from = {} }, FxTool) end
+function FxTool:SetInput(k, v) self.inputs[k] = v end
+function FxTool:ConnectInput(k, other) self.from[k] = other; return true end
+function FxTool:AddModifier(k, id) self.driven[k] = self.comp:AddTool(id); return true end
+function FxTool:SetKeyFrames(points) self.points = points end
+function FxTool:GetInput(k, f)
+  local s = self.driven[k]
+  if not s then return self.inputs[k] end
+  local a, b
+  for at in pairs(s.points) do if at <= f and (not a or at > a) then a = at end; if at >= f and (not b or at < b) then b = at end end
+  if a == b then return s.points[a][1] end
+  local u = (f - a) / (b - a)
+  assert(math.abs(s.points[a].RH[1] - (b - a) / 3) < 1e-6 and s.points[a].RH[2] == 0, "handles are relative to their key")
+  return s.points[a][1] + (s.points[b][1] - s.points[a][1]) * u * u * (3 - 2 * u)
+end
+function Comp:AddTool(id) local t = fx_tool(self, id, id .. #self.tools); self.tools[#self.tools + 1] = t; return t end
+function Comp:FindTool(name) for _, t in ipairs(self.tools) do if t.Name == name then return t end end end
+function Comp:FindToolByID(id) for _, t in ipairs(self.tools) do if t.ID == id then return t end end end
+function Comp:GetToolList() return self.tools end
+function Comp:GetAttrs() return { COMPN_RenderStartTime = 0 } end
+local function new_comp() local c = setmetatable({ tools = {} }, Comp); c.tools = { fx_tool(c, "MediaIn", "MediaIn1"), fx_tool(c, "MediaOut", "MediaOut1") }; return c end
 
 local Item = class()
 function Item:GetUniqueId() return self.id end
@@ -63,19 +100,40 @@ function Item:GetSpeed() return { Percentage = self.speed } end
 function Item:SetSpeed(s) self.speed = s.Percentage; return true end
 function Item:GetSourceStartFrame() return self.left end
 function Item:GetSourceEndFrame() return self.left + self.duration end
-function Item:GetFusionCompCount() return self.tool and 1 or 0 end
-function Item:GetFusionCompByIndex() local t = self.tool; return t and { FindToolByID = function() return t end } end
+function Item:GetFusionCompCount() return self.tool and 1 or #self.comps end
+function Item:GetFusionCompByIndex()
+  local t = self.tool
+  return t and { FindToolByID = function() return t end, GetAttrs = function() return { COMPN_RenderStartTime = 0 } end }
+end
+function Item:GetFusionCompNameList() local r = {}; for i, c in ipairs(self.comps) do r[i] = c.name end; if self.tool then r[1] = "Template" end; return list(r) end
+function Item:GetFusionCompByName(name) for _, c in ipairs(self.comps) do if c.name == name then return c end end end
+function Item:AddFusionComp() local c = new_comp(); n = n + 1; c.name = "Composition " .. n; self.comps[#self.comps + 1] = c; return c end
+function Item:RenameFusionCompByName(a, b) local c = self:GetFusionCompByName(a); if c then c.name = b end; return c ~= nil end
+function Item:DeleteFusionCompByName(name)
+  if #self.comps < 2 then return false end  -- real 21.1 keeps the last one
+  for i, c in ipairs(self.comps) do if c.name == name then table.remove(self.comps, i); return true end end
+  return false
+end
 function Item:GetTakesCount() return 0 end
 function Item:GetNumNodes() return 1 end
-function Item:GetNodeGraph() return { GetNumNodes = function() return 1 end } end
+function Item:GetNodeGraph()
+  return { GetNumNodes = function() return 1 end, GetLUT = function() return self.lut or "" end,
+           GetToolsInNode = function() return list(self.grade and { "Primary Balance" } or {}) end }
+end
+function Item:GetVersionNameList() return list(self.versions) end
+function Item:GetCurrentVersion() return { versionName = self.version, versionType = 0 } end
+function Item:AddVersion(name)
+  self.saved[self.version] = self.grade; self.versions[#self.versions + 1] = name; self.version = name; return true
+end
+function Item:LoadVersionByName(name) self.saved[self.version] = self.grade; self.version, self.grade = name, self.saved[name]; return true end
 function Item:SetCDL(c) self.grade = c.Slope; note("cdl", c.Slope .. "|" .. c.Saturation); return true end
 function Item:SetLUT(node, path) note("lut", path); return true end
 function Item:CopyGrades(to) for _, x in ipairs(to) do x.grade = self.grade; note("grade_copied", tostring(self.grade)) end; return true end
 local Timeline = class()
 local function new_item(t, kind, track, name, start, duration, left, clip)
   local it = setmetatable({ id = uid("item"), kind = kind, track = track, name = name, start = start, duration = duration, left = left,
-    clip = clip, enabled = true, color = "", flags = {}, markers = {}, linked = {}, speed = 100, fades = { FadeIn = 0, FadeOut = 0 },
-    props = kind == "video" and { Pan = 0, ZoomX = 1, ZoomY = 1, Opacity = 100, FlipX = false } or { AudioVolume = 0, AudioPan = 0 },
+    clip = clip, enabled = true, comps = {}, versions = { "Version 1" }, version = "Version 1", saved = {}, color = "", flags = {}, markers = {}, linked = {}, speed = 100, fades = { FadeIn = 0, FadeOut = 0 },
+    props = kind == "video" and { Pan = 0, Tilt = 0, ZoomX = 1, ZoomY = 1, RotationAngle = 0, Pitch = 0, Yaw = 0, Opacity = 100, FlipX = false, FlipY = false } or { AudioVolume = 0, AudioPan = 0 },
     timeline = t }, Item)
   t.items[#t.items + 1] = it
   return it
@@ -92,7 +150,8 @@ function Timeline:GetName() return self.name end
 function Timeline:GetSetting(k)
   local v = self.settings[k]
   if v == "true" then return true end  -- some builds may hand back booleans
-  return v or ({ timelineFrameRate = 30, timelineDropFrameTimecode = "0" })[k]
+  return v or ({ timelineFrameRate = 30, timelineDropFrameTimecode = "0",
+    timelineResolutionWidth = "1920", timelineResolutionHeight = "1080", timelineInputResMismatchBehavior = "scaleToFit" })[k]
 end
 function Timeline:SetSetting(k, v) self.settings[k] = v; return true end
 function Timeline:GetStartFrame() return 108000 end
@@ -185,6 +244,7 @@ end
 function Pool:DeleteTimelines(l) for _, t in ipairs(l) do drop(project.timelines, t); drop(root.clips, t.clip) end; return true end
 
 local pool = setmetatable({}, Pool)
+function project:GetSetting(k) return k == "colorScienceMode" and "davinciYRGB" or nil end
 function project:GetName() return self.name end
 function project:GetMediaPool() return pool end
 function project:GetCurrentTimeline() return self.current end

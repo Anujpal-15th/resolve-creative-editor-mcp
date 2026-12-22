@@ -9,6 +9,7 @@ Tool namespaces:
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import pathlib
@@ -29,13 +30,14 @@ OFFLINE_UPSTREAM = {"knowledge", "media_analysis", "setup"}
 # Legacy tools that destroy work or start long jobs need an explicit confirm=true.
 GUARDED_LEGACY = {"delete_items", "start_render"}
 READ_ONLY_LEGACY = {"get_state", "list_timelines", "list_media", "list_timeline_items", "list_markers", "probe_color",
-                    "export_frame", "list_render_presets", "render_status", "goto_timecode", "open_page",
-                    "set_current_timeline"}
+                    "export_frame", "list_render_presets", "render_status", "goto_timecode", "open_page"}
 INSTRUCTIONS = """Controls DaVinci Resolve. On free Resolve use edit__ (preferred) and legacy__; resolve__ timeline tools need Studio.
 Start with edit__timeline_summary (the user may have edited by hand), then edit__inspect_range for the part you will change.
 Destructive edit__ tools return a preview first: show it to the user, then repeat with confirm=true. Use edit__batch for
 several changes. Never rebuild a whole timeline, never delete clips without asking, never render unless told to.
 Do not mix legacy__ and resolve__ edits on one timeline. Read resolve__knowledge for editorial, colour and audio craft.
+To judge composition look at edit__review_framing pictures, then use edit__fix_framing.
+For colour use edit__review_color, then edit__grade. Movement and effects: edit__add_effect, as the last step on a clip.
 You cannot hear audio: say so rather than implying it."""
 
 class Child:
@@ -178,8 +180,12 @@ def _edit_tools() -> list[dict[str, Any]]:
 def _run_edit_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     import editor_tools
     try:
-        result = editor_tools.run(name, args)
-        return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}],
+        result = editor_tools.run(name, {k: v for k, v in args.items() if k != "backup"})  # only batch may skip backups
+        content = []
+        for image in result.pop("_images", []):
+            content += [{"type": "text", "text": image["label"]},
+                        {"type": "image", "data": base64.b64encode(image["data"]).decode("ascii"), "mimeType": "image/jpeg"}]
+        return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}, *content],
                 "isError": result.get("_operation", {}).get("status") == "failed"}
     except Exception as exc:
         return {"isError": True, "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}]}

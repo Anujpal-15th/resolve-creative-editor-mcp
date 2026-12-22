@@ -63,7 +63,10 @@ local function token_clip()
   local prev = mp:GetCurrentFolder()
   if not bin then bin = mp:AddSubFolder(root, TOKEN_BIN) end
   if not bin then return nil, nil, "could not create the '" .. TOKEN_BIN .. "' bin" end
-  local clip = (bin:GetClipList() or {})[1]
+  local clip
+  for _, c in ipairs(bin:GetClipList() or {}) do  -- never write into a clip the user put in this bin
+    if c:GetName() == "bridge_token.png" then clip = c break end
+  end
   if not clip then
     mp:SetCurrentFolder(bin)
     local got = mp:ImportMedia({ TOKEN_FILE })
@@ -74,7 +77,9 @@ local function token_clip()
   return mp, clip
 end
 
-local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local HEX = {}
+for i = 0, 255 do HEX[string.char(i)] = string.format("%02x", i) end
+local function hex(s) return (s:gsub(".", HEX)) end
 local function reply(id, payload)
   local value = id .. ":" .. (payload and hex(payload) or "")
   local function write()
@@ -92,10 +97,11 @@ local function reply(id, payload)
   local ok, err
   for _ = 1, 3 do
     ok, err = pcall(write)
-    if ok then return end
+    if ok then return true end
     if bmd and bmd.wait then bmd.wait(0.2) end
   end
   log("reply failed: " .. tostring(err))
+  return false
 end
 
 local function main()
@@ -321,6 +327,43 @@ local function find_item(id)
   error("timeline item not found: " .. tostring(id), 0)
 end
 
+-- All ids are looked up before anything changes, so one bad id can't leave a half-done edit.
+local function find_items(ids)
+  if type(ids) ~= "table" or #ids == 0 then error("item_ids must be a non-empty list", 0) end
+  local by_id, out = {}, {}
+  for _, kind in ipairs({ "video", "audio", "subtitle" }) do
+    for _, x in ipairs(items(kind)) do by_id[x[1]:GetUniqueId()] = x[1] end
+  end
+  for i, id in ipairs(ids) do
+    out[i] = by_id[id] or error("timeline item not found: " .. tostring(id), 0)
+  end
+  return out
+end
+
+-- Frame <-> timecode. Timecode counts nominal frames: 29.97 is base 30; drop frame skips numbers, not frames.
+local function clock(t)
+  local base = math.floor((tonumber(tostring(t:GetSetting("timelineFrameRate")):match("[%d%.]+")) or 0) + 0.5)
+  local drop = tostring(t:GetSetting("timelineDropFrameTimecode")):lower()  -- same values as _clock() in editor_tools.py
+  return base, (drop == "1" or drop == "true") and base % 30 == 0 and math.floor(base / 15 + 0.5) or 0
+end
+local function frame_to_tc(t, f)
+  local base, skip = clock(t)
+  if skip > 0 then
+    local ten, minute = base * 600 - skip * 9, base * 60 - skip
+    local tens, rest = math.floor(f / ten), f % ten
+    f = f + skip * 9 * tens + (rest > skip and skip * math.floor((rest - skip) / minute) or 0)
+  end
+  return string.format("%02d:%02d:%02d%s%02d", math.floor(f / (base * 3600)), math.floor(f / (base * 60)) % 60,
+                       math.floor(f / base) % 60, skip > 0 and ";" or ":", f % base)
+end
+local function tc_to_frame(t, tc)
+  local base, skip = clock(t)
+  local h, m, s, f = tostring(tc):match("(%d+)%D(%d+)%D(%d+)%D(%d+)")
+  if not h or base == 0 then return nil end
+  local minutes = h * 60 + m
+  return (minutes * 60 + s) * base + f - skip * (minutes - math.floor(minutes / 10))
+end
+
 local PROPS = {}
 for _, k in ipairs({ "Pan", "Tilt", "ZoomX", "ZoomY", "ZoomGang", "Opacity", "RotationAngle", "Pitch", "Yaw",
   "CropLeft", "CropRight", "CropTop", "CropBottom", "CropSoftness", "CropRetain", "FlipX", "FlipY", "CompositeMode",
@@ -340,7 +383,8 @@ function OPS.get_state()
            timeline = t and t:GetName(), timeline_fps = t and t:GetSetting("timelineFrameRate"),
            timeline_drop_frame = t and t:GetSetting("timelineDropFrameTimecode"),
            timeline_start_frame = t and t:GetStartFrame(), timeline_end_frame = t and t:GetEndFrame(),
-           current_timecode = t and t:GetCurrentTimecode() }
+           current_timecode = t and t:GetCurrentTimecode(),
+           tracks = t and { video = t:GetTrackCount("video"), audio = t:GetTrackCount("audio") } }
 end
 
 function OPS.list_timelines()
@@ -349,21 +393,36 @@ function OPS.list_timelines()
   return out
 end
 
-function OPS.set_current_timeline(a)
+local function go_to_timeline(name)
   local p = proj()
   for i = 1, p:GetTimelineCount() do
     local t = p:GetTimelineByIndex(i)
-    if t:GetName() == a.name then
+    if t:GetName() == name then
       -- Resolve can switch timelines again a moment later (e.g. after DuplicateTimeline), so check it stuck.
       for _ = 1, 6 do
         p:SetCurrentTimeline(t)
         sleep(0.3)
-        if p:GetCurrentTimeline():GetName() == a.name then return { ok = true } end
+        if p:GetCurrentTimeline():GetName() == name then return end
       end
-      error("Resolve did not stay on timeline " .. a.name, 0)
+      error("Resolve did not stay on timeline " .. name, 0)
     end
   end
-  error("timeline not found: " .. tostring(a.name), 0)
+  error("timeline not found: " .. tostring(name), 0)
+end
+
+function OPS.set_current_timeline(a) go_to_timeline(a.name); return { ok = true } end
+
+-- An edit names the project and timeline it was planned for. If the user opened another timeline meanwhile, go back
+-- first; in another project, refuse. Without this, "not found" could mean "deleted" and clips could land elsewhere.
+local function hold_target(want)
+  local p = proj()
+  if p:GetName() ~= want.project then
+    error("project " .. tostring(p:GetName()) .. " is open, but this edit is for " .. tostring(want.project), 0)
+  end
+  local t = p:GetCurrentTimeline()
+  if t and t:GetName() == want.timeline then return end
+  if want.preview then error("another timeline was opened during the preview; preview again", 0) end
+  go_to_timeline(want.timeline)
 end
 
 function OPS.list_media()
@@ -387,7 +446,7 @@ function OPS.create_timeline(a)
   else
     t = pool():CreateEmptyTimeline(a.name)
   end
-  if not t then error("Resolve refused to create the timeline (name already used?)", 0) end
+  if not t then error("Resolve refused to create the timeline (name already used, or a message box open in Resolve?)", 0) end
   return { name = t:GetName() }
 end
 
@@ -445,7 +504,7 @@ function OPS.append_clips(a)
     list[#list + 1] = d
   end
   local appended = pool():AppendToTimeline(list)
-  if not appended then error("Resolve AppendToTimeline returned no result", 0) end
+  if not appended then error("Resolve AppendToTimeline returned no result; a message box may be open in Resolve", 0) end
   local out = {}
   for _, it in ipairs(each(appended)) do out[#out + 1] = item_info(it) end
   return out
@@ -453,7 +512,7 @@ end
 
 function OPS.duplicate_timeline(a)
   local t = tl():DuplicateTimeline(a.name)
-  if not t then error("Resolve refused to duplicate the timeline (name already used?)", 0) end
+  if not t then error("Resolve refused to duplicate the timeline (name already used, or a message box open in Resolve?)", 0) end
   return { name = t:GetName() }
 end
 
@@ -461,13 +520,14 @@ function OPS.add_track(a)
   local kind = a.track_type or "audio"
   if kind ~= "audio" and kind ~= "video" then error("track_type must be audio or video", 0) end
   local t = tl()
-  local ok
+  local before, ok = t:GetTrackCount(kind) or 0, nil
   if kind == "audio" then
     ok = t:AddTrack("audio", "stereo")
   else
     ok = t:AddTrack("video")
   end
-  return { ok = ok and true or false, count = t:GetTrackCount(kind) }
+  if not ok or t:GetTrackCount(kind) ~= before + 1 then error("Resolve did not add a " .. kind .. " track", 0) end
+  return { ok = true, count = before + 1 }
 end
 
 -- Primary grade on node 1 via ASC CDL. slope/offset/power are "r g b" strings, saturation a number string.
@@ -498,9 +558,7 @@ function OPS.refresh_luts() return { ok = proj():RefreshLUTList() and true or fa
 -- Load a .cube LUT onto node `node` (default 1) of each item.
 function OPS.set_lut(a)
   local out = {}
-  for _, id in ipairs(a.item_ids) do
-    out[id] = find_item(id):SetLUT(a.node or 1, a.path) and true or false
-  end
+  for i, it in ipairs(find_items(a.item_ids)) do out[a.item_ids[i]] = it:SetLUT(a.node or 1, a.path) and true or false end
   return out
 end
 
@@ -508,7 +566,7 @@ function OPS.set_grade(a)
   local cdl = { NodeIndex = tostring(a.node or 1), Slope = a.slope or "1 1 1", Offset = a.offset or "0 0 0",
                 Power = a.power or "1 1 1", Saturation = tostring(a.saturation or 1) }
   local out = {}
-  for _, id in ipairs(a.item_ids) do out[id] = find_item(id):SetCDL(cdl) and true or false end
+  for i, it in ipairs(find_items(a.item_ids)) do out[a.item_ids[i]] = it:SetCDL(cdl) and true or false end
   return out
 end
 
@@ -528,9 +586,7 @@ function OPS.set_item_properties(a)
 end
 
 function OPS.delete_items(a)
-  local list = {}
-  for _, id in ipairs(a.item_ids) do list[#list + 1] = find_item(id) end
-  return { ok = tl():DeleteClips(list, a.ripple or false) and true or false }
+  return { ok = tl():DeleteClips(find_items(a.item_ids), a.ripple == true) and true or false }
 end
 
 local function text_tool(it)
@@ -570,7 +626,9 @@ end
 -- Restyle existing Text+ titles without replacing them.
 function OPS.style_text_plus(a)
   local n = 0
-  for _, id in ipairs(a.item_ids) do apply_text_style(text_tool(find_item(id)), a); n = n + 1 end
+  local tools = {}
+  for i, it in ipairs(find_items(a.item_ids)) do tools[i] = text_tool(it) end
+  for _, tool in ipairs(tools) do apply_text_style(tool, a); n = n + 1 end
   return { styled = n }
 end
 
@@ -578,23 +636,19 @@ end
 -- Reports which length/track calls this Resolve exposes, because they vary by version.
 function OPS.add_text_plus(a)
   local t = tl()
-  -- Timecode counts nominal frames, so 29.97 is base 30 and 23.976 is base 24. Python sends exact timecodes.
-  local fps = math.floor((tonumber(tostring(t:GetSetting("timelineFrameRate")):match("[%d%.]+")) or 30) + 0.5)
-  local function tc(f)
-    return string.format("%02d:%02d:%02d:%02d", math.floor(f / (fps * 3600)), math.floor(f / (fps * 60)) % 60,
-                         math.floor(f / fps) % 60, f % fps)
-  end
   local report = { timeline = {}, item = {} }
   for _, k in ipairs({ "InsertFusionTitleIntoTimeline", "InsertTitleIntoTimeline", "SetTrackLock", "GetIsTrackLocked",
                        "SetTrackEnable" }) do report.timeline[k] = type(t[k]) end
   local locked = {}
   for _, n in ipairs(a.lock_video_tracks or {}) do
-    if t:SetTrackLock("video", n, true) then locked[#locked + 1] = n end
+    -- A track the user had already locked stays locked afterwards.
+    local had = type(t.GetIsTrackLocked) == "function" and t:GetIsTrackLocked("video", n)
+    if not had and t:SetTrackLock("video", n, true) then locked[#locked + 1] = n end
   end
   local out = {}
   local ok, err = pcall(function()
     for _, spec in ipairs(a.items) do
-      local at = spec.timecode or tc(spec.record_frame)
+      local at = spec.timecode or frame_to_tc(t, spec.record_frame)
       if not t:SetCurrentTimecode(at) then error("could not move playhead to " .. at, 0) end
       local it = t:InsertFusionTitleIntoTimeline("Text+")
       if not it then error("Resolve refused to insert Text+", 0) end
@@ -639,17 +693,8 @@ function OPS.export_frame(a)
     local t = tl()
     if not t:SetCurrentTimecode(a.timecode) then error("could not move the playhead to " .. a.timecode, 0) end
     -- Resolve accepts times past the end and shows black.
-    local h, m, s, f = tostring(t:GetCurrentTimecode()):match("(%d+)%D(%d+)%D(%d+)%D(%d+)")
-    local base = math.floor((tonumber(t:GetSetting("timelineFrameRate")) or 0) + 0.5)
-    if h and base > 0 then
-      local minutes = h * 60 + m
-      local frame = (minutes * 60 + s) * base + f
-      local drop = tostring(t:GetSetting("timelineDropFrameTimecode")):lower()
-      if drop == "1" or drop == "true" then  -- same values as _clock() in editor_tools.py
-        frame = frame - math.floor(base / 15 + 0.5) * (minutes - math.floor(minutes / 10))
-      end
-      if frame >= t:GetEndFrame() then error(a.timecode .. " is past the end of the timeline", 0) end
-    end
+    local frame = tc_to_frame(t, t:GetCurrentTimecode())
+    if frame and frame >= t:GetEndFrame() then error(a.timecode .. " is past the end of the timeline", 0) end
   end
   local path = DIR .. "frame.png"
   if not proj():ExportCurrentFrameAsStill(path) then
@@ -733,6 +778,7 @@ function OPS.probe_api(a)
   return out
 end
 
+local fx_tools  -- defined with the Fusion operations
 local function item_detail(it)
   local mp = try(it, "GetMediaPoolItem")
   local linked = {}
@@ -740,13 +786,13 @@ local function item_detail(it)
   return { id = it:GetUniqueId(), name = it:GetName(), type = try(it, "GetType"), media_id = mp and try(mp, "GetMediaId"),
            properties = try(it, "GetProperty"), speed = try(it, "GetSpeed"), fades = try(it, "GetFades"),
            enabled = try(it, "GetClipEnabled"), color = try(it, "GetClipColor"), flags = each(try(it, "GetFlagList")),
-           markers = by_frame(try(it, "GetMarkers")), fusion_comps = try(it, "GetFusionCompCount"), takes = try(it, "GetTakesCount"),
+           markers = by_frame(try(it, "GetMarkers")), fusion_comps = try(it, "GetFusionCompCount"), fusion_tools = (try(it, "GetFusionCompCount") or 0) > 0 and fx_tools(it) or 0, takes = try(it, "GetTakesCount"),
            source_start = try(it, "GetSourceStartFrame"), source_end = try(it, "GetSourceEndFrame"), linked = linked }
 end
 
 function OPS.item_details(a)
   local out = {}
-  for _, id in ipairs(a.item_ids) do out[#out + 1] = item_detail(find_item(id)) end
+  for i, it in ipairs(find_items(a.item_ids)) do out[i] = item_detail(it) end
   return out
 end
 
@@ -784,9 +830,7 @@ function OPS.copy_settings(a)
 end
 
 function OPS.link_items(a)
-  local list = {}
-  for _, id in ipairs(a.item_ids) do list[#list + 1] = find_item(id) end
-  return { ok = tl():SetClipsLinked(list, true) and true or false }
+  return { ok = tl():SetClipsLinked(find_items(a.item_ids), true) and true or false }
 end
 
 -- Only removes the last track, and only when it is empty.
@@ -817,7 +861,8 @@ end
 
 function OPS.set_enabled(a)
   local n = 0
-  for _, id in ipairs(a.item_ids) do if find_item(id):SetClipEnabled(a.enabled) then n = n + 1 end end
+  if type(a.enabled) ~= "boolean" then error("enabled must be true or false", 0) end
+  for _, it in ipairs(find_items(a.item_ids)) do if it:SetClipEnabled(a.enabled) then n = n + 1 end end
   return { changed = n }
 end
 
@@ -829,16 +874,210 @@ function OPS.review_item(a)
 end
 
 function OPS.copy_grade(a)
-  local list = {}
-  for _, id in ipairs(a.to_ids) do list[#list + 1] = find_item(id) end
-  return { ok = find_item(a.from_id):CopyGrades(list) and true or false }
+  return { ok = find_item(a.from_id):CopyGrades(find_items(a.to_ids)) and true or false }
+end
+
+-- ---------- grades ----------
+-- What is already on a clip's grade, so a new one never replaces work: tools and LUT per node, and colour versions.
+function OPS.grade_info(a)
+  local out = {}
+  for i, it in ipairs(find_items(a.item_ids)) do
+    local g = try(it, "GetNodeGraph")
+    local n = g and try(g, "GetNumNodes")
+    local nodes = {}
+    for k = 1, n or 0 do nodes[k] = { tools = each(try(g, "GetToolsInNode", k)), lut = try(g, "GetLUT", k) or "" } end
+    local v = try(it, "GetCurrentVersion")
+    out[i] = { id = it:GetUniqueId(), nodes = nodes, known = g ~= nil and n ~= nil and type(g.GetToolsInNode) ~= "nil",
+               version = type(v) == "table" and v.versionName or nil, remote = type(v) == "table" and v.versionType == 1 or false, versions = each(try(it, "GetVersionNameList", 0)) }
+  end
+  return { items = out, color_science = proj():GetSetting("colorScienceMode") }
+end
+
+-- One CDL on node 1. With a version name it goes into a new colour version, so the old one stays available.
+function OPS.apply_cdl(a)
+  local it, version = find_item(a.item_id), false
+  if a.version then
+    version = try(it, "AddVersion", a.version, 0) and true or false
+    if not version then error("Resolve did not add a colour version, so the grade was not changed", 0) end
+  end
+  local ok = it:SetCDL({ NodeIndex = "1", Slope = a.slope, Offset = a.offset, Power = a.power, Saturation = a.saturation })
+  return { ok = ok and true or false, new_version = version }
+end
+
+function OPS.load_version(a)
+  local it = find_item(a.item_id)
+  local ok = it:LoadVersionByName(a.name, 0)
+  local v = try(it, "GetCurrentVersion")
+  return { ok = ok and type(v) == "table" and v.versionName == a.name or false }
+end
+
+-- ---------- Fusion effects on a clip ----------
+-- Builds one composition as a straight chain MediaIn1 -> nodes -> MediaOut1 from a fixed list of tools. Keys are
+-- { frame, value } or { frame, x, y } counted from the start of the clip.
+local FX = { Transform = true, Blur = true, BrightnessContrast = true, EllipseMask = true }
+local FX_PREFIX = "RCE "
+
+local function tools_in(comp)
+  local out = {}
+  for _, tool in pairs(comp:GetToolList(false) or {}) do
+    if tool.ID ~= "MediaIn" and tool.ID ~= "MediaOut" then out[#out + 1] = tool.ID end
+  end
+  table.sort(out)
+  return out
+end
+
+-- Tools besides the media in and out, over all compositions. An empty composition changes nothing.
+function fx_tools(it)
+  local n = 0
+  for _, name in ipairs(each(it:GetFusionCompNameList())) do
+    local comp = it:GetFusionCompByName(name)
+    if not comp then return 1 end  -- unreadable: treat as somebody's work
+    n = n + #tools_in(comp)
+  end
+  return n
+end
+
+-- Resolve refuses to delete a clip's last composition, so an empty one takes its place.
+local function drop_comp(it, name)
+  if it:GetFusionCompCount() == 1 and not it:AddFusionComp() then return false end
+  return it:DeleteFusionCompByName(name) and true or false
+end
+
+local function spline(owner, input, keys, column, first)
+  owner:AddModifier(input, "BezierSpline")
+  local s = owner[input]:GetConnectedOutput():GetTool()
+  local points = {}
+  for i, k in ipairs(keys) do
+    local f, v, before, after = first + k[1], k[column], keys[i - 1], keys[i + 1]
+    points[f] = { v }
+    -- Level handles a third of the way, measured from the key itself: eases in and out.
+    if after then points[f].RH = { (after[1] - k[1]) / 3, 0 } end
+    if before then points[f].LH = { -(k[1] - before[1]) / 3, 0 } end
+  end
+  s:SetKeyFrames(points, true)  -- true: replaces the key AddModifier leaves at the playhead
+end
+
+local function animate(tool, input, keys, first)
+  if keys[1][3] == nil then return spline(tool, input, keys, 2, first) end
+  tool:AddModifier(input, "XYPath")
+  local xy = tool[input]:GetConnectedOutput():GetTool()
+  spline(xy, "X", keys, 2, first)
+  spline(xy, "Y", keys, 3, first)
+end
+
+function OPS.add_fx(a)
+  local it = find_item(a.item_id)
+  if fx_tools(it) > 0 or it:GetFusionCompCount() > 1 then error("this clip already has a Fusion composition", 0) end
+  local empty = each(it:GetFusionCompNameList())[1]
+  for _, n in ipairs(a.nodes) do
+    if not FX[n.tool] or (n.mask and not FX[n.mask.tool]) then error("tool not allowed: " .. tostring(n.tool), 0) end
+  end
+  local comp = it:AddFusionComp()
+  if not comp then error("Resolve did not add a Fusion composition", 0) end
+  local names = {}
+  for _, name in ipairs(each(it:GetFusionCompNameList())) do if name ~= empty then names[#names + 1] = name end end
+  local ok, err = pcall(function()
+    local first = comp:GetAttrs().COMPN_RenderStartTime
+    local source, sink = comp:FindTool("MediaIn1"), comp:FindTool("MediaOut1")
+    if not source or not sink or not first then error("unexpected new composition", 0) end
+    local function build(n)
+      local tool = comp:AddTool(n.tool, -32768, -32768)
+      if not tool then error("Fusion did not add " .. n.tool, 0) end
+      for k, v in pairs(n.inputs or {}) do tool:SetInput(k, v) end
+      for k, keys in pairs(n.keys or {}) do animate(tool, k, keys, first) end
+      return tool
+    end
+    local last = source
+    for _, n in ipairs(a.nodes) do
+      local tool = build(n)
+      tool:ConnectInput("Input", last)
+      if n.mask then tool:ConnectInput("EffectMask", build(n.mask)) end
+      last = tool
+    end
+    sink:ConnectInput("Input", last)
+    -- The name records what we built, so later additions by the user can be told apart and are never deleted.
+    local final = FX_PREFIX .. a.name .. " [" .. table.concat(tools_in(comp), ",") .. "]"
+    if not it:RenameFusionCompByName(names[1], final) then error("could not name the composition", 0) end
+    names[1] = final
+    if empty and not it:DeleteFusionCompByName(empty) then error("could not replace the empty composition", 0) end
+  end)
+  if not ok then  -- this one is ours, so take it away again
+    drop_comp(it, names[1])
+    error(tostring(err) .. (fx_tools(it) > 0 and "; the unfinished composition could not be removed" or ""), 0)
+  end
+  return OPS.fx_info({ item_ids = { a.item_id } })[1]
+end
+
+-- Compositions on clips with their tools, and the value of any keyed input at the frames asked for.
+function OPS.fx_info(a)
+  local out = {}
+  for i, it in ipairs(find_items(a.item_ids)) do
+    local comps = {}
+    for k, name in ipairs(each(it:GetFusionCompNameList())) do
+      local comp = it:GetFusionCompByName(name)
+      local tools = comp and tools_in(comp) or {}
+      comps[k] = { name = name, tools = tools }
+      local first = comp and comp:GetAttrs().COMPN_RenderStartTime
+      if a.frames and first then
+        local tool = comp:FindToolByID("Transform")
+        comps[k].size = {}
+        for j, f in ipairs(a.frames) do comps[k].size[j] = tool and tool:GetInput("Size", first + f) or nil end
+      end
+    end
+    out[i] = { id = it:GetUniqueId(), comps = comps }
+  end
+  return out
+end
+
+-- Deletes only a composition this connector made, and only if nobody added other tools to it since.
+function OPS.remove_fx(a)
+  local it = find_item(a.item_id)
+  local info = OPS.fx_info({ item_ids = { a.item_id } })[1].comps
+  if #info ~= 1 or info[1].name:sub(1, #FX_PREFIX) ~= FX_PREFIX then error("this clip has no effect made by this tool", 0) end
+  if info[1].name:match("%[(.*)%]$") ~= table.concat(info[1].tools, ",") then
+    error("something was added to or taken from this effect since; remove it by hand on the Fusion page", 0)
+  end
+  return { ok = drop_comp(it, info[1].name) and fx_tools(it) == 0 }
+end
+
+-- ---------- rough cut ----------
+-- Makes a new timeline from ranges of one clip in a single step and comes back; the open timeline is not touched.
+function OPS.cut_to_new_timeline(a)
+  local p, home, c = proj(), tl(), find_clip(a.clip)
+  local t = pool():CreateEmptyTimeline(a.name)
+  if not t then error("Resolve refused to create timeline " .. tostring(a.name) .. " (name already used?)", 0) end
+  local out = {}
+  local ok, err = pcall(function()
+    go_to_timeline(a.name)
+    for _, k in ipairs({ "timelineFrameRate", "timelineResolutionWidth", "timelineResolutionHeight" }) do
+      if tostring(t:GetSetting(k)) ~= tostring(home:GetSetting(k)) then
+        t:SetSetting("useCustomSettings", "1")
+        t:SetSetting(k, tostring(home:GetSetting(k)))
+      end
+      if tostring(t:GetSetting(k)) ~= tostring(home:GetSetting(k)) then
+        error("new timelines in this project get other settings (" .. k .. ") than the open one", 0)
+      end
+    end
+    local list = {}
+    for i, r in ipairs(a.ranges) do list[i] = { mediaPoolItem = c, startFrame = r[1], endFrame = r[2] } end
+    pool():AppendToTimeline(list)
+    for _, kind in ipairs({ "video", "audio" }) do
+      out[kind] = {}
+      for i, it in ipairs(each(t:GetItemListInTrack(kind, 1))) do out[kind][i] = { it:GetStart() - t:GetStartFrame(), it:GetDuration(), it:GetLeftOffset() } end
+    end
+  end)
+  go_to_timeline(home:GetName())
+  if not ok then
+    local empty = t:GetEndFrame() <= t:GetStartFrame() and pool():DeleteTimelines({ t })  -- ours, and nothing in it
+    error(tostring(err) .. (empty and "" or "; the unfinished timeline " .. a.name .. " was left in the media pool"), 0)
+  end
+  return out
 end
 
 function OPS.audio_modes() return tl():GetNormalizeAudioModes() or {} end
 
 function OPS.normalize_audio(a)
-  local list, options = {}, {}
-  for _, id in ipairs(a.item_ids) do list[#list + 1] = find_item(id) end
+  local list, options = find_items(a.item_ids), {}
   for k, v in pairs(a.options or {}) do options[k] = v end
   if type(options.setLevelMode) == "string" then options.setLevelMode = resolve[options.setLevelMode] end
   return { ok = tl():NormalizeAudioLevel(list, options) and true or false }
@@ -898,6 +1137,7 @@ end
 -- that timeline is placed like a clip: exact frame, exact length, chosen track (upstream issue #74 route).
 function OPS.add_title_cards(a)
   local p, mp, target = proj(), pool(), tl()
+  if (tonumber(a.track_index) or 0) > target:GetTrackCount("video") then error("video track " .. tostring(a.track_index) .. " does not exist", 0) end
   local root, folder = mp:GetRootFolder(), nil
   for _, f in ipairs(each(root:GetSubFolderList())) do if f:GetName() == a.folder then folder = f end end
   folder = folder or mp:AddSubFolder(root, a.folder)
@@ -915,6 +1155,10 @@ function OPS.add_title_cards(a)
       local tool = text_tool(title)
       tool:SetInput("StyledText", c.text)
       apply_text_style(tool, a)
+      for k, keys in pairs(c.keys or {}) do
+        if k ~= "Opacity1" and k ~= "Size" then error("title input not allowed: " .. tostring(k), 0) end
+        animate(tool, k, keys, title:GetFusionCompByIndex(1):GetAttrs().COMPN_RenderStartTime)
+      end
       local item = try(inner, "GetMediaPoolItem")
       p:SetCurrentTimeline(target)
       if not item then error("this Resolve build gives timelines no media pool item", 0) end
@@ -976,7 +1220,8 @@ end
 function OPS.set_timeline_settings(a)
   local t, out = tl(), {}
   for k, v in pairs(a.settings or {}) do out[k] = t:SetSetting(k, tostring(v)) and true or false end
-  return { applied = out, width = t:GetSetting("timelineResolutionWidth"), height = t:GetSetting("timelineResolutionHeight") }
+  return { applied = out, width = t:GetSetting("timelineResolutionWidth"), height = t:GetSetting("timelineResolutionHeight"),
+           scaling = t:GetSetting("timelineInputResMismatchBehavior") }
 end
 
 function OPS.reload_bridge()
@@ -995,29 +1240,67 @@ function OPS.batch(a)
   return out
 end
 
+-- Each reply makes Resolve save a file, about 35 ms. Operations that change nothing skip the ack: running one that
+-- nobody waits for any more does no harm, and its answer is ack enough. Reads that can take long still ack.
+local READS = {}
+for _, k in ipairs({ "get_state", "list_timelines", "list_timeline_items", "list_markers", "item_details", "audio_modes",
+                     "grade_info", "fx_info" }) do READS[k] = true end
+local function quick_read(op, args)
+  if not READS[op] then return false end
+  if #(args and args.item_ids or {}) > 50 then return false end
+  if op ~= "list_timeline_items" then return true end
+  local ok, n = pcall(function()  -- a long timeline takes a while to list
+    local t, n = tl(), 0
+    for _, kind in ipairs({ "video", "audio" }) do
+      for i = 1, t:GetTrackCount(kind) or 0 do n = n + #(t:GetItemListInTrack(kind, i) or {}) end
+    end
+    return n
+  end)
+  return not ok or n < 400
+end
+local function only_reads(req)
+  if req.op ~= "batch" then return quick_read(req.op, req.args) end
+  for _, call in ipairs(req.args and req.args.calls or {}) do if not quick_read(call.op, call.args) then return false end end
+  return true
+end
+
 -- No delete/rename here: requests carry an id and we answer each id once. mcp_server.py deletes old files.
 local me = tostring({}):gsub("table: ", "")  -- unique per run
 fu:SetData("claude_bridge_inst", me)  -- in-memory; a newer run overwrites it and this loop exits
 local function req_id(raw) return raw and raw:match('"id"%s*:%s*"([^"]*)"') end
-local last = req_id(readreq())  -- ignore a stale request left from before this run
+-- Ignore a request left from before this run. After a reload that is the one the old copy answered, not whatever is
+-- waiting now: that may be new, and skipping it would tell its caller the bridge isn't running.
+local last = fu:GetData("claude_bridge_last") or req_id(readreq())
+fu:SetData("claude_bridge_last", nil)
 log("running (" .. (USE_PREFS and "Fusion.prefs" or "RunScript + token clip") .. " transport). Folder: " .. DIR)
 
+local quick = 0  -- short sleeps left: requests come in bursts, so look more often for about a second after one
 while fu:GetData("claude_bridge_inst") == me do
   local raw = readreq()
   local id = req_id(raw)
   local ok, req = false, nil
   if id and id ~= last then ok, req = pcall(json.decode, raw) end
   if ok and type(req) == "table" then
-    last = id
-    reply(id)  -- ack
-    local good, out = pcall(function()
-      local op = OPS[req.op]
-      if not op then error("unknown op: " .. tostring(req.op), 0) end
-      return { id = id, ok = true, result = op(req.args or {}) }
-    end)
-    if not good then out = { id = id, ok = false, error = tostring(out) } end
-    reply(id, json.encode(out))
+    last, quick = id, 100
+    -- The caller deletes request.lua when it gives up and is told nothing was done. So nothing may run unless the ack
+    -- went out and the request is still there.
+    local reading = only_reads(req)
+    local told = reading or reply(id)
+    if reading or (told and req_id(readreq()) == id) then
+      local good, out = pcall(function()
+        local op = OPS[req.op]
+        if not op then error("unknown op: " .. tostring(req.op), 0) end
+        if req.target then hold_target(req.target) end
+        return { id = id, ok = true, result = op(req.args or {}) }
+      end)
+      if not good then out = { id = id, ok = false, error = tostring(out) } end
+      reply(id, json.encode(out))
+    else
+      log("skipped " .. tostring(req.op) .. ": the caller is no longer waiting")
+      if told then reply(id, json.encode({ id = id, ok = false, error = "nothing was done: the request disappeared" })) end
+    end
     if reload_requested then
+      fu:SetData("claude_bridge_last", id)
       if not loadfile then  -- 21.2+: start the new copy; it takes over and this loop exits
         fu:RunScript(DIR .. "resolve_bridge.lua")
         return
@@ -1027,6 +1310,9 @@ while fu:GetData("claude_bridge_inst") == me do
       if staged then return staged() end
       return dofile(BRIDGE_FILE)
     end
+  elseif quick > 0 then
+    quick = quick - 1
+    sleep(0.01)
   else
     sleep(0.1)
   end

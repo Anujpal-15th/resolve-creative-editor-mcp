@@ -3,7 +3,7 @@
 These prove the logic (planning, refusals, rollback order, frame maths). They cannot prove that Resolve itself
 behaves the same way; see tests/live_resolve.py for the checks that need a real Resolve.
 """
-import json, os, pathlib, subprocess, sys, tempfile, unittest
+import ast, json, os, pathlib, subprocess, sys, tempfile, unittest
 from fractions import Fraction
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -31,6 +31,8 @@ class FakeResolve:
             self.settings[k].update(v)
 
     def __call__(self, op, args, **kw):
+        if op == "batch":
+            return {"ok": True, "result": [self(c["op"], c["args"]) for c in args["calls"]]}
         self.calls.append(op)
         if self.fail_on.get(op):
             self.fail_on[op] -= 1
@@ -116,6 +118,22 @@ class Timecode(unittest.TestCase):
 
     def test_seconds_to_frames_ntsc(self):
         self.assertEqual(E.seconds_to_frames(1.001, Fraction(30000, 1001)), 30)
+
+
+class Schemas(unittest.TestCase):
+    def test_every_option_a_tool_reads_is_listed(self):
+        """Unlisted options are refused before the tool sees them, so an option left out of TOOLS can never be used."""
+        tree = ast.parse(pathlib.Path(E.__file__).read_text(encoding="utf-8"))
+        functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        for tool, handler in E.HANDLERS.items():
+            f = functions[handler.__name__]
+            a, read = f.args.args[0].arg, set()
+            for n in ast.walk(f):
+                key = n.slice if isinstance(n, ast.Subscript) and getattr(n.value, "id", "") == a else (
+                    n.args[0] if isinstance(n, ast.Call) and n.args and getattr(n.func, "attr", "") == "get" and getattr(n.func.value, "id", "") == a else None)
+                if isinstance(key, ast.Constant):
+                    read.add(key.value)
+            self.assertEqual(read - set(E.SCHEMAS[tool]["properties"]) - {"backup"}, set(), tool)
 
 
 class Doctor(unittest.TestCase):
@@ -369,6 +387,13 @@ class Analysis(Base):
         self.assertNotIn("items", E._cache)
         last = E.run("audit_log", {"limit": 1})["entries"][0]
         self.assertEqual((last["tool"], last["status"]), ("edit__place_clips", "failed"))
+
+    def test_exports_only_write_their_own_kind_of_file(self):
+        folder = tempfile.mkdtemp()
+        for bad in (os.path.join(folder, "startup.bat"), "x.srt"):
+            with self.assertRaisesRegex(ValueError, "ending in .srt"):
+                E.run("export_srt", {"segments": [{"start": 0, "end": 1, "text": "calc.exe"}], "output": bad})
+        self.assertEqual(os.listdir(folder), [])
 
     def test_failed_srt_export_leaves_no_file(self):
         out = os.path.join(tempfile.mkdtemp(), "x.srt")
