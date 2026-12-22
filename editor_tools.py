@@ -95,7 +95,8 @@ TOOLS = [
       "record is where the audio starts (default timeline start). Each caption is a small timeline in a bin, "
       "placed like a clip; long lines are split. dry_run only lists them.",
       {"path": S, "segments": SEGMENTS, "record": WHEN, "track_index": TRACK, "max_chars": I, "model": S, "language": S,
-       "font": S, "size": N, "y": N, "animation": {"type": "string", "enum": ["none", "fade", "pop"]}, "dry_run": B, "confirm": CONFIRM}),
+       "font": S, "size": N, "y": N, "animation": {"type": "string", "enum": ["none", "fade", "pop"]},
+       "folder": {"type": "string", "description": "bin for the caption timelines"}, "limit": I, "dry_run": B, "confirm": CONFIRM}),
     T("export_srt", "Write an .srt subtitle file from segments or by transcribing `path`. Import it in Resolve with "
       "File > Import > Subtitle (importing subtitles by script can crash Resolve 21).",
       {"path": S, "segments": SEGMENTS, "output": S, "model": S, "language": S, "max_chars": I}),
