@@ -383,7 +383,8 @@ function OPS.get_state()
            timeline = t and t:GetName(), timeline_fps = t and t:GetSetting("timelineFrameRate"),
            timeline_drop_frame = t and t:GetSetting("timelineDropFrameTimecode"),
            timeline_start_frame = t and t:GetStartFrame(), timeline_end_frame = t and t:GetEndFrame(),
-           current_timecode = t and t:GetCurrentTimecode() }
+           current_timecode = t and t:GetCurrentTimecode(),
+           tracks = t and { video = t:GetTrackCount("video"), audio = t:GetTrackCount("audio") } }
 end
 
 function OPS.list_timelines()
@@ -445,7 +446,7 @@ function OPS.create_timeline(a)
   else
     t = pool():CreateEmptyTimeline(a.name)
   end
-  if not t then error("Resolve refused to create the timeline (name already used?)", 0) end
+  if not t then error("Resolve refused to create the timeline (name already used, or a message box open in Resolve?)", 0) end
   return { name = t:GetName() }
 end
 
@@ -503,7 +504,7 @@ function OPS.append_clips(a)
     list[#list + 1] = d
   end
   local appended = pool():AppendToTimeline(list)
-  if not appended then error("Resolve AppendToTimeline returned no result", 0) end
+  if not appended then error("Resolve AppendToTimeline returned no result; a message box may be open in Resolve", 0) end
   local out = {}
   for _, it in ipairs(each(appended)) do out[#out + 1] = item_info(it) end
   return out
@@ -511,7 +512,7 @@ end
 
 function OPS.duplicate_timeline(a)
   local t = tl():DuplicateTimeline(a.name)
-  if not t then error("Resolve refused to duplicate the timeline (name already used?)", 0) end
+  if not t then error("Resolve refused to duplicate the timeline (name already used, or a message box open in Resolve?)", 0) end
   return { name = t:GetName() }
 end
 
@@ -1136,6 +1137,7 @@ end
 -- that timeline is placed like a clip: exact frame, exact length, chosen track (upstream issue #74 route).
 function OPS.add_title_cards(a)
   local p, mp, target = proj(), pool(), tl()
+  if (tonumber(a.track_index) or 0) > target:GetTrackCount("video") then error("video track " .. tostring(a.track_index) .. " does not exist", 0) end
   local root, folder = mp:GetRootFolder(), nil
   for _, f in ipairs(each(root:GetSubFolderList())) do if f:GetName() == a.folder then folder = f end end
   folder = folder or mp:AddSubFolder(root, a.folder)

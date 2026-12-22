@@ -25,6 +25,7 @@ import mcp_server as M
 S, I, B, N = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}, {"type": "number"}
 IDS = {"type": "array", "items": S}
 WHEN = {"type": ["integer", "string"], "description": "Absolute timeline frame or timecode like 01:00:12:05"}
+TRACK = {"type": "integer", "minimum": 1}
 POINT = {"type": "array", "items": N}
 CONFIRM = {"type": "boolean", "description": "Omit for a preview. Set true only after the user approves."}
 SEGMENTS = {"type": "array", "items": {"type": "object", "properties": {"start": N, "end": N, "text": S},
@@ -53,12 +54,12 @@ TOOLS = [
     T("place_clips", "Put media-pool clips on the timeline at exact frames. Source range is [start_frame, end_frame) "
       "in the clip's own frames. Refuses anything that would overwrite existing items.",
       {"clips": {"type": "array", "items": {"type": "object", "properties": {
-          "clip": S, "start_frame": I, "end_frame": I, "record": WHEN, "track_index": I,
+          "clip": S, "start_frame": I, "end_frame": I, "record": WHEN, "track_index": TRACK,
           "media_type": {"type": "integer", "enum": [1, 2], "description": "1 video only, 2 audio only"}},
           "required": ["clip", "record"]}}, "confirm": CONFIRM}, ["clips"]),
     T("move_item", "Move a clip (and its linked audio/video) to a new frame or track. Builds the replacement first and "
       "copies grade, transform, audio levels, fades, colour, flags and markers onto it. Keyframes are not copied.",
-      {"item_id": S, "record": WHEN, "track_index": I, "include_linked": B, "confirm": CONFIRM},
+      {"item_id": S, "record": WHEN, "track_index": TRACK, "include_linked": B, "confirm": CONFIRM},
       ["item_id", "record"]),
     T("trim_item", "Trim a clip (and its linked audio/video). Positive frames shorten that end, negative extend it into "
       "spare source media. Same settings-preserving method as move_item.",
@@ -92,7 +93,7 @@ TOOLS = [
     T("add_captions", "Editable Text+ captions at exact times and lengths, from segments or by transcribing `path`. "
       "record is where the audio starts (default timeline start). Each caption is a small timeline in a bin, "
       "placed like a clip; long lines are split. dry_run only lists them.",
-      {"path": S, "segments": SEGMENTS, "record": WHEN, "track_index": I, "max_chars": I, "model": S, "language": S,
+      {"path": S, "segments": SEGMENTS, "record": WHEN, "track_index": TRACK, "max_chars": I, "model": S, "language": S,
        "font": S, "size": N, "y": N, "animation": {"type": "string", "enum": ["none", "fade", "pop"]}, "dry_run": B, "confirm": CONFIRM}),
     T("export_srt", "Write an .srt subtitle file from segments or by transcribing `path`. Import it in Resolve with "
       "File > Import > Subtitle (importing subtitles by script can crash Resolve 21).",
@@ -408,6 +409,14 @@ def _clip(ref):
     return hits[0]
 
 
+def _no_track(kind, track):
+    """Why nothing can go on this track, or None. (A bridge from before 2026-12-22 doesn't report the counts.)"""
+    have = (_state().get("tracks") or {}).get(kind)
+    if have is not None and track > have:
+        return f"there is no {kind} track {track}; add it first with legacy__add_track"
+    return None
+
+
 def _collides(kind, track, start, end, ignore=()):
     for x in _items():
         if (x["track_type"] == kind and x["track"] == track and x["id"] not in ignore
@@ -450,6 +459,9 @@ def place_clips(a):
                         and record < p["record_frame"] + p["frames"]):
                     return _blocked(f"{clip['name']} overlaps {p['name']} in this same request at {_tc(record)}")
         has = {k for k in kinds if k in (clip.get("type") or "").lower()} or set(kinds[:1])
+        missing = next(filter(None, (_no_track(kind, track) for kind in sorted(has))), None)
+        if missing:
+            return _blocked(f"{clip['name']}: {missing}")
         plan.append({"clip": clip["id"], "name": clip["name"], "lands_on": sorted(has), "start_frame": first, "end_frame": last,
                      "record_frame": record, "track_index": track, "media_type": spec.get("media_type"),
                      "at": _tc(record), "frames": length})
@@ -500,6 +512,9 @@ def _plan_replace(item_id, include_linked, new_range):
         frames = int(float(media.get("frames") or 0))
         if first < 0 or last <= first or (frames and last > frames):
             return f"{item['name']}: source range {first}-{last} is outside the clip (0-{frames})"
+        missing = _no_track(item["track_type"], track)
+        if missing:
+            return f"{item['name']}: {missing}"
         if record < state["timeline_start_frame"]:
             return f"{item['name']} would start before the timeline does"
         for p in plan:
@@ -566,7 +581,8 @@ def _replace(plan, backup=True):
     def cleanup():
         """Removes the temporary clips and tracks. Returns a warning for anything left behind."""
         try:
-            extra = strays([(kind, track, p) for kind, track in staging for p in plan])
+            finished = {n["id"] for _, n in done}
+            extra = [i for i in strays([(kind, track, p) for kind, track in staging for p in plan]) if i not in finished]
             if extra:
                 _b("delete_items", item_ids=extra)
             for kind, track in reversed(staging):
@@ -592,6 +608,8 @@ def _replace(plan, backup=True):
                 staging.append((kind, _b("add_track", track_type=kind)["count"]))
             except (TimeoutError, ConnectionError) as exc:
                 raise RuntimeError(f"{exc} An empty {kind} track may be left at the top") from exc
+            if any(q["item"]["track_type"] == kind and q["track"] >= staging[-1][1] for q in plan):
+                raise RuntimeError(f"the target {kind} track does not exist; add it first")  # never stage where the clip goes
             s = _append_one(p["media_id"], kind, p["first"], p["last"], p["record"], staging[-1][1])
             copy(p["item"]["id"], s["id"], kind, p["shift"])
             p["staged"] = s
@@ -870,7 +888,10 @@ def _framing_shot(item, detail, clip, at):
     fps, _, _ = _clock()
     # Resolve gives source_start in timeline frames, even when the clip's own rate differs. Aim half a frame early:
     # FFmpeg returns the first frame at or after the time, so an exact time rounds to the next one, or past the end.
-    own = float(parse_fps(clip.get("fps")))
+    try:
+        own = float(parse_fps(clip.get("fps"))) or float(fps)
+    except ValueError:  # stills report no rate
+        own = float(fps)
     seconds = ((item.get("source_start") or 0) + at * item["duration"] * _speed(detail) / 100) / float(fps)
     return framing.source_frame(clip["path"], max(0.0, math.floor(seconds * own + 1e-6) - 0.5) / own)
 
@@ -1139,7 +1160,8 @@ def grade(a):
     shown = [{k: p[k] for k in ("id", "name", "at", "cdl")} for p in plan]
     if not a.get("confirm"):
         return {**_preview(shown, ["the after picture is calculated from the source file; log footage and LUTs will look different",
-                                   "goes into a new colour version, so the present one stays; edit__remove_look goes back to it"]),
+                                   "goes into a new colour version, so the present one stays; edit__remove_look goes back to it",
+                                   "move and trim keep only the active version, so do those before grading if you may want to undo"]),
                 "_images": images}
     snapshot, done, stamp = _backup_first(a, "before grade"), 0, OURS + _unique("%H%M%S")
     versions = {p["id"]: stamp + CAME_FROM + _came_from(p["version"] or "Version 1") for p in plan}
@@ -1151,7 +1173,11 @@ def grade(a):
         except Exception as exc:  # say which clips were done instead of losing that
             trouble.append(f"stopped at {p['name']} ({p['at']}): {exc}")
             break
-    now = {g["id"]: g for g in _list(_b("grade_info", item_ids=ids)["items"])}
+    try:
+        now = {g["id"]: g for g in _list(_b("grade_info", item_ids=ids)["items"])}
+    except Exception as exc:
+        now = {}
+        trouble.append(f"the result could not be read back: {exc}")
     ok = done == len(plan) and not trouble and all(now[i].get("version") == versions[i] and any(n.get("tools") for n in now[i]["nodes"]) for i in ids)
     return {**_op("success" if ok else "partial" if done else "failed", None if ok else False, {"clips_graded": done},
                   trouble + ["look at the pictures: Resolve reports that a grade is there, but not its values"], snapshot=snapshot,
@@ -1177,7 +1203,7 @@ def add_effect(a):
     for e in a["effects"]:
         if e.get("type") not in effects.FX_NAMES:
             return _blocked(f"effect type must be one of {', '.join(effects.FX_NAMES)}")
-        _number(e, "amount", 0, 1, 0.5)
+        e["amount"] = _number(e, "amount", 0, 1, 0.5)
     if not a["effects"] or item["duration"] < 4:
         return _blocked("give at least one effect, on a clip of 4 frames or more")
     try:
@@ -1231,11 +1257,15 @@ def remove_look(a):
             todo.append({"id": f["id"], "name": items.get(f["id"]), "removes": comps[0]["name"].split(" [")[0]})
     if not a.get("confirm"):
         return _preview(todo, ["a backup timeline is made first"])
-    snapshot, done = _backup_first(a, "before remove"), 0
+    snapshot, done, trouble = _backup_first(a, "before remove"), 0, []
     for t in todo:
-        done += bool(_b("load_version", item_id=t["id"], name=t["back_to_version"]).get("ok") if what == "grade"
-                     else _b("remove_fx", item_id=t["id"]).get("ok"))
-    return _op("success" if done == len(todo) else "partial" if done else "failed", done == len(todo), {"clips_restored": done}, snapshot=snapshot)
+        try:
+            done += bool(_b("load_version", item_id=t["id"], name=t["back_to_version"]).get("ok") if what == "grade"
+                         else _b("remove_fx", item_id=t["id"]).get("ok"))
+        except Exception as exc:
+            trouble.append(f"{t['name']}: {exc}")
+    return _op("success" if done == len(todo) else "partial" if done else "failed", done == len(todo), {"clips_restored": done}, trouble,
+               snapshot=snapshot)
 
 
 # ---------- rough cut ----------
@@ -1433,6 +1463,8 @@ def add_captions(a):
             before, goes_on = n and cards[n - 1]["name"].endswith("+"), c["name"].endswith("+")
             c["keys"] = caption_keys(a["animation"], c["frames"], not before, not goes_on, style["size"])
     track = a.get("track_index")
+    if track and _no_track("video", track):
+        return _blocked(_no_track("video", track))
     for c in cards if track else []:
         hit = _collides("video", track, c["record_frame"], c["record_frame"] + c["frames"])
         if hit:
@@ -1576,6 +1608,9 @@ def batch(a):
     unknown = [o.get("tool") for o in ops if o.get("tool") not in HANDLERS or o.get("tool") == "batch"]
     if unknown:
         return _blocked(f"unknown or nested tools: {unknown}")
+    wrong = [f"{o['tool']}: {why}" for o in ops for why in [_wrong(SCHEMAS[o["tool"]], o.get("args") or {})] if why]
+    if wrong:
+        return _blocked("; ".join(wrong))
     if not a.get("confirm"):
         return _preview([{"tool": o["tool"], "preview": _preview_step(o["tool"], o.get("args") or {})} for o in ops])
     snapshot = snapshot_timeline({"label": "before batch"}).get("snapshot")
@@ -1591,7 +1626,7 @@ def batch(a):
         if status in ("failed", "blocked"):
             break
     ok = all(r["status"] in ("success", "planned") for r in results) and len(results) == len(ops)
-    return _op("success" if ok else "partial", ok, {"steps_done": len(results)}, results=results, snapshot=snapshot)
+    return _op("success" if ok else "partial", ok, {"steps_done": sum(r["status"] not in ("failed", "blocked") for r in results)}, results=results, snapshot=snapshot)
 
 
 HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_range": inspect_range,
@@ -1608,12 +1643,43 @@ CONFIRMED = {t["name"] for t in TOOLS if "confirm" in t["inputSchema"]["properti
 DRY_RUN = {t["name"] for t in TOOLS if "dry_run" in t["inputSchema"]["properties"]}
 
 
+SCHEMAS = {t["name"]: t["inputSchema"] for t in TOOLS}
+KINDS = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
+
+
+def _wrong(schema, value, where=""):
+    """The first way value doesn't fit a tool's schema, or None. Checked for every call: text like "2" for a track
+    compares unequal in Python but is a number again in Lua, so it would get past the checks for overwriting."""
+    kinds = schema.get("type", "object")
+    kinds = kinds if isinstance(kinds, list) else [kinds]
+    fits = any(isinstance(value, KINDS[k]) and (k == "boolean" or not isinstance(value, bool)) for k in kinds)
+    if not fits or (isinstance(value, float) and not math.isfinite(value)):
+        return f"{where or 'arguments'} must be {' or '.join(kinds)}, not {value!r:.60}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{where} must be one of {', '.join(map(str, schema['enum']))}"
+    if "minimum" in schema and value < schema["minimum"]:
+        return f"{where} must be at least {schema['minimum']}"
+    if isinstance(value, list):
+        return next(filter(None, (_wrong(schema["items"], v, f"{where}[{i}]") for i, v in enumerate(value))), None) if "items" in schema else None
+    if isinstance(value, dict):
+        lacking = [k for k in schema.get("required", []) if value.get(k) is None]
+        if lacking:
+            return f"{where + ': ' if where else ''}{', '.join(lacking)} missing"
+        props = schema.get("properties", {})
+        return next(filter(None, (_wrong(props[k], v, f"{where}.{k}" if where else k) for k, v in value.items()
+                                  if k in props and v is not None and k not in ("confirm", "dry_run"))), None)
+    return None
+
+
 def run(name, args):
     """Every tool goes through here. An edit is tied to one timeline from its first call to its last."""
     global _target, _backup
     args = dict(args)
     if "confirm" in args:
         args["confirm"] = args["confirm"] is True  # the text "false" is not a yes
+    wrong = _wrong(SCHEMAS[name], args)
+    if wrong:
+        return _blocked(wrong)
     if name in READ_ONLY:
         return HANDLERS[name](args)
     if _target or name == "export_srt" or (name in DRY_RUN - CONFIRMED and args.get("dry_run")):  # inside a batch, or no timeline needed

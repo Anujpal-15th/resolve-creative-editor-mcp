@@ -199,7 +199,7 @@ Resolve's behaviour.
 | An edit went wrong | Press Ctrl+Z in Resolve, or open the `... before edit <time>` timeline Claude made |
 | Too many backup timelines | Delete the old `before edit` timelines in the Media Pool |
 | Captions need different text | Edit the caption timeline in the `Captions (Resolve Creative Editor)` bin; it updates on the timeline |
-| Resolve stopped answering | A dialog may be open in Resolve. Close it, then restart the bridge (step 3) |
+| Resolve stopped answering, or refuses every edit | A message box is open in Resolve, such as "GPU memory is full". Close it; if it was about GPU memory, restart Resolve and then the bridge (step 3) |
 | Roll back this project | `git checkout <older commit>` in the project folder, then run `.\setup.ps1` again |
 
 ## Troubleshooting

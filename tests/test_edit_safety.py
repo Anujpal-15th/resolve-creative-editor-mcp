@@ -165,6 +165,49 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
         r = self.edit("move_item", "partial", item_id=i, record=START + 200, confirm=True)
         self.assertIn("link", " ".join(r["_operation"]["warnings"]))
 
+    def test_moving_to_a_track_that_is_not_there_yet_never_loses_the_clip(self):
+        for counts in (True, False):  # also with an older bridge that doesn't report track counts
+            for target in (2, 7):
+                with self.subTest(track=target, counts=counts):
+                    self.start("" if counts else "function Timeline:GetTrackCount(k) return self.tracks[k] or 0 end")
+                    i = self.place()["id"]
+                    if not counts:
+                        real = M.call_bridge
+
+                        def old_bridge(op, args, **kw):
+                            r = real(op, args, **kw)
+                            for part in [r] if op == "get_state" else r["result"][:1] if op == "batch" else []:
+                                part["result"].pop("tracks", None)
+                            return r
+                        p = mock.patch.object(M, "call_bridge", old_bridge)
+                        p.start()
+                    try:
+                        r = E.run("move_item", {"item_id": i, "record": START + 100, "track_index": target, "confirm": True})
+                    finally:
+                        if not counts:
+                            p.stop()
+                    self.assertEqual(r["_operation"]["status"], "blocked" if counts else "failed", r)
+                    self.assertEqual(self.layout(), [("a1", 0, 60), ("v1", 0, 60)])
+                    self.assertIn(i, [x["id"] for x in E._items()], "the very same clip, so its keyframes are safe")
+        self.start()
+        i = self.place()["id"]
+        self.legacy("add_track", track_type="video")
+        self.edit("move_item", item_id=i, record=START + 100, track_index=2, confirm=True)
+        self.assertEqual(self.layout(), [("a1", 100, 60), ("v2", 100, 60)])
+
+    def test_text_for_a_number_does_not_get_past_the_overwrite_check(self):
+        self.start()
+        i = self.place()["id"]
+        clip = {"clip": "a.mp4", "end_frame": 30, "record": START}
+        for bad in ("1", 0, -1, True, 1.5):
+            self.assertIn("track_index", self.edit("place_clips", "blocked", clips=[{**clip, "track_index": bad}], confirm=True)["reason"])
+            self.edit("move_item", "blocked", item_id=i, record=START + 5, track_index=bad, confirm=True)
+        self.assertIn("missing", self.edit("move_item", "blocked", item_id=i)["reason"])
+        r = self.edit("batch", "blocked", confirm=True, operations=[{"tool": "set_enabled", "args": {"item_ids": [i], "enabled": False}},
+                                                                    {"tool": "move_item", "args": {"item_id": i, "record": START + 90, "track_index": "2"}}])
+        self.assertIn("track_index", r["reason"])
+        self.assertEqual(self.layout(), [("a1", 0, 60), ("v1", 0, 60)])
+
     def test_impossible_destinations_are_refused(self):
         self.start()
         i = self.place()["id"]
@@ -229,8 +272,8 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
         i = self.place()["id"]
         self.edit("add_effect", item_id=i, effects=[{"type": "blur"}], confirm=True)
         self.legacy("probe_color", item_id=i)
-        with self.assertRaisesRegex(RuntimeError, "added to or taken"):
-            self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
+        r = self.edit("remove_look", "failed", item_ids=[i], what="effect", confirm=True)
+        self.assertIn("added to or taken", r["_operation"]["warnings"][0])
         self.assertEqual(E._b("fx_info", item_ids=[i])[0]["comps"][0]["tools"], ["Blur", "Blur"])
 
     def test_undo_goes_back_to_the_version_that_was_active(self):
@@ -291,8 +334,7 @@ function Timeline:SetSetting() return false end""")
         self.place()
         c = {"segments": [{"start": 0, "end": 1, "text": "x"}]}
         self.edit("add_captions", "blocked", **c, track_index=1)
-        with self.assertRaisesRegex(ValueError, "size"):
-            self.edit("add_captions", **c, animation="pop", size="0.1")
+        self.assertIn("size", self.edit("add_captions", "blocked", **c, animation="pop", size="0.1")["reason"])
         self.assertEqual(E._b("list_timelines"), ["Main"], "no backup or track for an edit that never started")
         names = [x["name"] for x in E.caption_cards([{"start": k, "end": k + 1, "text": "x"} for k in range(3)], 30, 0, "T" * 200, "1")]
         self.assertEqual(len({n[:120] for n in names}), 3)
@@ -328,8 +370,9 @@ function Timeline:SetSetting() return false end""")
         for tool, args in (("set_enabled", {"enabled": False}), ("set_fades", {"fade_in": 5}), ("set_audio", {"volume_db": -9})):
             with self.assertRaisesRegex(RuntimeError, "not found"):
                 E.run(tool, {"item_ids": [a, "gone", b], **args})
+        self.edit("set_enabled", "blocked", item_ids=[a, None, b], enabled=False)
         with self.assertRaisesRegex(ValueError, "list of ids"):
-            E.run("set_enabled", {"item_ids": [a, None, b], "enabled": False})
+            M.call_bridge("set_enabled", {"item_ids": [a, None, b], "enabled": False})
         d = E._b("item_details", item_ids=[a])[0]
         self.assertEqual((d["enabled"], d["fades"]["FadeIn"]), (True, 0))
 
@@ -355,8 +398,9 @@ function Timeline:SetSetting() return false end""")
     def test_placement_checks_the_sound_too(self):
         self.start()
         self.legacy("add_track", track_type="video")
-        r = E.run("place_clips", {"clips": [{"clip": "a.mp4", "end_frame": 30, "record": START, "track_index": 2}], "confirm": True})
-        self.assertEqual(r["_operation"]["status"], "partial", "there is no A2, so the sound is missing")
+        r = self.edit("place_clips", "blocked", clips=[{"clip": "a.mp4", "end_frame": 30, "record": START, "track_index": 2}], confirm=True)
+        self.assertIn("no audio track 2", r["reason"])
+        self.assertEqual(self.layout(), [])
 
     def test_bad_batch_is_refused_before_the_first_step(self):
         self.start()
