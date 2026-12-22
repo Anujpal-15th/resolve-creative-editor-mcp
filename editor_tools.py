@@ -118,7 +118,7 @@ TOOLS = [
       "clips differ from the rest. Changes nothing. Same choices as review_framing. Numbers describe, they don't prove a mistake.",
       {"item_ids": IDS, "start": WHEN, "end": WHEN, "at": N, "limit": I, "offset": I}),
     T("grade", "Grade ungraded clips. Look at review_color first; correct before adding a look. Preview shows before | after. Goes into a "
-      "new colour version; refuses clips that already have a grade. Afterwards you get Resolve's own frames: check them.",
+      "new colour version; refuses clips that already have a grade. Afterwards you get Resolve's own frames of the first 4 clips: check them.",
       {"fixes": {"type": "array", "items": {"type": "object", "properties": {
           "item_id": S, "neutral": dict(POINT, description="[x, y] of something that should be grey or white, 0-1 in the picture"),
           "exposure": {"type": "number", "description": "-2 to 2, 0.1 is subtle"},
@@ -134,7 +134,8 @@ TOOLS = [
           "type": {"type": "string", "enum": list(effects.FX_NAMES)}, "amount": {"type": "number", "description": "0-1, default 0.5"},
           "at": {"type": "integer", "description": "punch_in: frame within the clip"}}, "required": ["type"]}},
        "focus": dict(POINT, description="[x, y] a zoom goes towards, 0-1"), "confirm": CONFIRM}, ["item_id", "effects"]),
-    T("remove_look", "Undo edit__grade (back to the earlier colour version) or edit__add_effect. Leaves anyone else's work alone.",
+    T("remove_look", "Undo edit__grade (back to the earlier colour version) or edit__add_effect. Refuses grades and "
+      "compositions it didn't make, or where anything was added since; changed settings inside an effect are lost with it.",
       {"item_ids": IDS, "what": {"type": "string", "enum": ["grade", "effect"]}, "confirm": CONFIRM}, ["item_ids", "what"]),
     T("rough_cut", "Make a NEW timeline from one media-pool clip without its silences, split at scene changes, or from ranges you give. "
       "The open timeline is untouched. Preview lists the pieces and the longest pauses removed.",
@@ -664,7 +665,7 @@ def _replace(plan, backup=True):
                 "from": [_tc(p["item"]["start"]), p["item"]["duration"]], "to": [_tc(p["record"]), p["last"] - p["first"]],
                 "new_id": n["id"]} for p, n in done]
     return _op("success" if not problems else "partial", not problems, {"replaced": changes},
-               ["keyframes are not copied"] + problems, snapshot=snapshot)
+               ["keyframes and other colour versions are not copied"] + problems, snapshot=snapshot)
 
 
 def _replace_tool(a, new_range, verb):
@@ -676,7 +677,7 @@ def _replace_tool(a, new_range, verb):
             for p in plan]
     if not a.get("confirm"):
         return _preview({verb: rows, "method": "replacement built and settings copied before the original is removed"},
-                        ["keyframes are not copied", "a backup timeline is made first"])
+                        ["keyframes and colour versions other than the active one are not copied", "a backup timeline is made first"])
     return _replace(plan, a.get("backup", True))
 
 
@@ -867,8 +868,11 @@ def _framing_clips(ids):
 
 def _framing_shot(item, detail, clip, at):
     fps, _, _ = _clock()
-    # Resolve gives source_start in timeline frames, even when the clip's own rate differs.
-    return framing.source_frame(clip["path"], ((item.get("source_start") or 0) + at * item["duration"] * _speed(detail) / 100) / float(fps))
+    # Resolve gives source_start in timeline frames, even when the clip's own rate differs. Aim half a frame early:
+    # FFmpeg returns the first frame at or after the time, so an exact time rounds to the next one, or past the end.
+    own = float(parse_fps(clip.get("fps")))
+    seconds = ((item.get("source_start") or 0) + at * item["duration"] * _speed(detail) / 100) / float(fps)
+    return framing.source_frame(clip["path"], max(0.0, math.floor(seconds * own + 1e-6) - 0.5) / own)
 
 
 def _moment(a):
@@ -979,6 +983,8 @@ def fix_framing(a):
 
 
 # ---------- colour ----------
+CDL_TOOLS = {"Primary Balance", "Saturation, Hue & Lum Mix"}  # what Resolve lists on a node that only has a CDL
+CAME_FROM = " from "  # a version made here is named "RCE <time> from <the version that was active>"
 OURS = "RCE "  # grade versions and Fusion compositions made here start with this
 
 
@@ -1021,13 +1027,20 @@ def _no_picture(item, detail, clip):
 
 def _graded(info):
     """Why a new grade could cover up work on this clip, or None."""
+    if info.get("remote"):
+        return "it uses a remote colour version, which other clips may share"
     if not info.get("known") or not info.get("nodes"):
         return "its grade can't be read, so it might already have one"
-    if (info.get("version") or "").startswith(OURS):
-        return None
-    if len(info["nodes"]) > 1 or any(n.get("tools") or n.get("lut") for n in info["nodes"]):
+    # A grade made here may be redone, unless something was added to it since.
+    mine = CDL_TOOLS if (info.get("version") or "").startswith(OURS) else set()
+    if len(info["nodes"]) > 1 or any(n.get("lut") or set(_list(n.get("tools"))) - mine for n in info["nodes"]):
         return "it already has a grade of its own; adjust it on the Color page, or make a new version there first"
     return None
+
+
+def _came_from(version):
+    """The version that was active before the first grade made here."""
+    return version.split(CAME_FROM, 1)[1] if version.startswith(OURS) and CAME_FROM in version else version
 
 
 def review_color(a):
@@ -1058,15 +1071,19 @@ def _number(d, key, low, high, default):
 
 def _real_frames(shots):
     """What Resolve itself shows at [(label, timeline frame)], and back to where the playhead was."""
-    images, was = [], (_state() or {}).get("current_timecode")
+    images, was = [], None
     try:
+        was = _state().get("current_timecode")
         for label, frame in shots:
             path = _b("export_frame", timecode=_tc(frame))["path"]
             images.append({"label": label, "data": framing.shrink(path)})
     except Exception as exc:  # pictures are a bonus; the edit itself is done
         images.append({"label": f"no picture from Resolve: {exc}", "data": None})
-    if was:
-        _b("goto_timecode", timecode=was)
+    try:
+        if was:
+            _b("goto_timecode", timecode=was)
+    except Exception:  # only the playhead
+        pass
     return [i for i in images if i["data"]]
 
 
@@ -1124,16 +1141,22 @@ def grade(a):
         return {**_preview(shown, ["the after picture is calculated from the source file; log footage and LUTs will look different",
                                    "goes into a new colour version, so the present one stays; edit__remove_look goes back to it"]),
                 "_images": images}
-    snapshot, done, version = _backup_first(a, "before grade"), 0, OURS + _unique("%H%M%S")
+    snapshot, done, stamp = _backup_first(a, "before grade"), 0, OURS + _unique("%H%M%S")
+    versions = {p["id"]: stamp + CAME_FROM + _came_from(p["version"] or "Version 1") for p in plan}
+    trouble = []
     for p in plan:
         text = {k: " ".join(f"{v:g}" for v in p["cdl"][k]) for k in ("slope", "offset", "power")}
-        done += bool(_b("apply_cdl", item_id=p["id"], version=version, saturation=f"{p['cdl']['saturation']:g}", **text).get("ok"))
+        try:
+            done += bool(_b("apply_cdl", item_id=p["id"], version=versions[p["id"]], saturation=f"{p['cdl']['saturation']:g}", **text).get("ok"))
+        except Exception as exc:  # say which clips were done instead of losing that
+            trouble.append(f"stopped at {p['name']} ({p['at']}): {exc}")
+            break
     now = {g["id"]: g for g in _list(_b("grade_info", item_ids=ids)["items"])}
-    ok = done == len(plan) and all(now[i].get("version") == version and any(n.get("tools") for n in now[i]["nodes"]) for i in ids)
+    ok = done == len(plan) and not trouble and all(now[i].get("version") == versions[i] and any(n.get("tools") for n in now[i]["nodes"]) for i in ids)
     return {**_op("success" if ok else "partial" if done else "failed", None if ok else False, {"clips_graded": done},
-                  ["look at the pictures: Resolve reports that a grade is there, but not its values"], snapshot=snapshot,
-                  version=version, plan=shown),
-            "_images": _real_frames([(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:4]])}
+                  trouble + ["look at the pictures: Resolve reports that a grade is there, but not its values"], snapshot=snapshot,
+                  plan=shown),
+            "_images": _real_frames([(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:min(4, done)]])}
 
 
 # ---------- Fusion effects ----------
@@ -1157,7 +1180,10 @@ def add_effect(a):
         _number(e, "amount", 0, 1, 0.5)
     if not a["effects"] or item["duration"] < 4:
         return _blocked("give at least one effect, on a clip of 4 frames or more")
-    nodes, view = effects.fx_nodes(a["effects"], item["duration"], focus)
+    try:
+        nodes, view = effects.fx_nodes(a["effects"], item["duration"], focus)
+    except ValueError as exc:
+        return _blocked(str(exc))
     last = item["duration"] - 1
     moments = sorted({0, last // 2, last})
     if not a.get("confirm"):
@@ -1193,22 +1219,22 @@ def remove_look(a):
     todo = []
     if what == "grade":
         for g in _list(_b("grade_info", item_ids=ids)["items"]):
-            back = [v for v in _list(g.get("versions")) if not v.startswith(OURS)]
-            if not (g.get("version") or "").startswith(OURS) or not back:
+            back = _came_from(g.get("version") or "")
+            if back == (g.get("version") or "") or back not in _list(g.get("versions")):
                 return _blocked(f"{items.get(g['id'])}: its grade was not made by edit__grade")
-            todo.append({"id": g["id"], "name": items.get(g["id"]), "back_to_version": back[-1]})
+            todo.append({"id": g["id"], "name": items.get(g["id"]), "back_to_version": back})
     else:
         for f in _list(_b("fx_info", item_ids=ids)):
             comps = _list(f.get("comps"))
             if len(comps) != 1 or not comps[0]["name"].startswith(OURS) or not comps[0]["tools"]:
                 return _blocked(f"{items.get(f['id'])}: it has no effect made by edit__add_effect")
-            todo.append({"id": f["id"], "name": items.get(f["id"]), "removes": comps[0]["name"], "tools": comps[0]["tools"]})
+            todo.append({"id": f["id"], "name": items.get(f["id"]), "removes": comps[0]["name"].split(" [")[0]})
     if not a.get("confirm"):
         return _preview(todo, ["a backup timeline is made first"])
     snapshot, done = _backup_first(a, "before remove"), 0
     for t in todo:
         done += bool(_b("load_version", item_id=t["id"], name=t["back_to_version"]).get("ok") if what == "grade"
-                     else _b("remove_fx", item_id=t["id"], tools=t["tools"]).get("ok"))
+                     else _b("remove_fx", item_id=t["id"]).get("ok"))
     return _op("success" if done == len(todo) else "partial" if done else "failed", done == len(todo), {"clips_restored": done}, snapshot=snapshot)
 
 
@@ -1248,7 +1274,8 @@ def rough_cut(a):
     name = a.get("name") or f"{os.path.splitext(clip['name'])[0]} rough cut {_unique('%m%d-%H%M%S')}"
     if name in _list(_b("list_timelines")):
         return _blocked(f"a timeline named {name} exists already")
-    longest = sorted(({"at": round(g["start"], 2), "seconds": round((length if g["end"] is None else g["end"]) - g["start"], 2)} for g in gaps),
+    cuts = zip([0, *(e for _, e in frames)], [*(s for s, _ in frames), total])  # what really goes
+    longest = sorted(({"at": round(s / float(fps), 2), "seconds": round((e - s) / float(fps), 2)} for s, e in cuts if e > s),
                      key=lambda g: -g["seconds"])[:5]
     plan = {"pieces": len(frames), "keeps_seconds": round(kept / float(fps), 1), "removes_seconds": round((total - kept) / float(fps), 1),
             "first_pieces": [[round(s / float(fps), 2), round(e / float(fps), 2)] for s, e in frames[:15]], "longest_pauses_removed": longest}
@@ -1381,7 +1408,7 @@ def caption_keys(animation, frames, first, last, size):
 
 def caption_cards(segments, fps, base, timeline, stamp=""):
     """Timeline names must be unique in a project, so each run's cards carry a time stamp."""
-    cards, timeline = [], f"{timeline} {stamp}".strip()
+    cards, timeline = [], f"{timeline[:70]} {stamp}".strip()  # the number at the end must survive
     for n, s in enumerate(segments, 1):
         start, end = base + seconds_to_frames(s["start"], fps), base + seconds_to_frames(s["end"], fps)
         while end - start > 0:  # a card can be at most 5 s, so longer lines continue on a second card
@@ -1397,24 +1424,26 @@ def add_captions(a):
     fps, _, state = _clock()
     base = _frame(a["record"]) if a.get("record") is not None else state["timeline_start_frame"]
     cards = caption_cards(segments, fps, base, state["timeline"], _unique("%m%d-%H%M%S"))
-    preview = [{"at": _tc(c["record_frame"]), "frames": c["frames"], "text": c["text"]} for c in cards]
-    if a.get("dry_run") or not a.get("confirm") or not cards:
-        return _preview({"captions": preview[: a.get("limit") or 20], "count": len(cards), "bin": CAPTION_BIN},
-                        ["each caption is a small timeline in the bin; edit its text there"])
-    snapshot = _backup_first(a, "before captions")
-    track = a.get("track_index")
-    if not track:
-        track = _b("add_track", track_type="video")["count"]
-    for c in cards:
-        hit = _collides("video", track, c["record_frame"], c["record_frame"] + c["frames"])
-        if hit:
-            return _blocked(f"V{track} is busy at {_tc(hit['start'])}; leave track_index out to use a new track")
-    style = {k: a[k] for k in ("font", "size", "y") if k in a}
+    style = {k: a[k] for k in ("font", "size", "y") if a.get(k) is not None}
+    for k, high in (("size", 1), ("y", 1)):
+        _number(style, k, 0, high, None)
     if a.get("animation") not in (None, "none"):
         style.setdefault("size", 0.08)
         for n, c in enumerate(cards):
             before, goes_on = n and cards[n - 1]["name"].endswith("+"), c["name"].endswith("+")
             c["keys"] = caption_keys(a["animation"], c["frames"], not before, not goes_on, style["size"])
+    track = a.get("track_index")
+    for c in cards if track else []:
+        hit = _collides("video", track, c["record_frame"], c["record_frame"] + c["frames"])
+        if hit:
+            return _blocked(f"V{track} is busy at {_tc(hit['start'])}; leave track_index out to use a new track")
+    preview = [{"at": _tc(c["record_frame"]), "frames": c["frames"], "text": c["text"]} for c in cards]
+    if a.get("dry_run") or not a.get("confirm") or not cards:
+        return _preview({"captions": preview[: a.get("limit") or 20], "count": len(cards), "bin": CAPTION_BIN},
+                        ["each caption is a small timeline in the bin; edit its text there"])
+    snapshot = _backup_first(a, "before captions")
+    if not track:
+        track = _b("add_track", track_type="video")["count"]
     r = _b("add_title_cards", cards=cards, folder=a.get("folder") or CAPTION_BIN, track_index=track, **style)
     invalidate()
     placed = _list(r.get("placed"))
@@ -1436,6 +1465,8 @@ def to_srt(segments):
 
 def _output(a, suffix):
     output = a.get("output") or os.path.join(M.DIR, f"export_{_unique()}{suffix}")
+    if not output.lower().endswith(suffix) or not os.path.isabs(output):
+        raise ValueError(f"output must be a full path ending in {suffix}")
     if os.path.exists(output):
         raise FileExistsError(f"refusing to overwrite {output}")
     return output

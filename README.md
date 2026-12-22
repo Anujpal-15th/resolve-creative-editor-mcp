@@ -133,7 +133,8 @@ Claude makes a backup copy of the timeline before every move or trim, and asks b
 ## What works
 
 **Live-tested** means it ran against real DaVinci Resolve 21.1.0.17 free on Windows (`tests/live_resolve.py`, 23
-checks, all passing on 2026-12-22). [PATCH_NOTES.md](PATCH_NOTES.md) says which newer fixes were checked live.
+checks, all passing on 2026-12-22). Framing, colour, effects and rough cuts were checked live by
+hand instead, in a test project. [PATCH_NOTES.md](PATCH_NOTES.md) says which newer fixes were checked live.
 **Automated** means it is covered by tests with a fake Resolve, which prove the logic but not
 Resolve's behaviour.
 

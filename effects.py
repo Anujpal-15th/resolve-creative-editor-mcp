@@ -121,6 +121,8 @@ def fx_nodes(effects, frames, focus=(0.5, 0.5)):
 
     effects: [{type, amount 0-1, at (frame, punch_in only)}]. Movement never uncovers an edge: it only happens inside
     the zoom it adds."""
+    if len(effects) != len({e["type"] for e in effects}):
+        raise ValueError("use each effect once")
     nodes, last = [], frames - 1
     moves = [e for e in effects if e["type"] in ("push_in", "pull_out", "pan_left", "pan_right", "punch_in", "shake")]
     if len(moves) > 1:
@@ -180,7 +182,7 @@ def fx_filter(effects):
         if e["type"] == "blur":
             out.append(f"gblur=sigma={4 * amount:.2f}")
         elif e["type"] == "vignette":
-            out.append(f"vignette=angle={0.35 + 0.65 * amount:.3f}")
+            out.append(f"vignette=angle={0.2 + 0.35 * amount:.3f}")
     return ",".join(out)
 
 

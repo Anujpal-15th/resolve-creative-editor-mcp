@@ -123,6 +123,7 @@ RES_RE = re.compile(r'claude_bridge_res\s*=\s*"([0-9a-f]*):([0-9a-f]*)"')
 # exports it here with MediaPool:ExportMetadata (UTF-16 CSV).
 REPLY_CSV = os.path.join(DIR, "reply.csv")
 TOKEN_PNG = os.path.join(DIR, "bridge_token.png")
+csv.field_size_limit(2 ** 31 - 1)  # one field holds the whole reply; the default stops at 128 KB
 VALUE_RE = re.compile(r"([0-9a-f]*):([0-9a-f]*)")
 
 

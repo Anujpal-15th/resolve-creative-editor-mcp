@@ -203,7 +203,20 @@ class Tools(unittest.TestCase):
         with mock.patch.object(F, "source_frame", return_value=("f", HD)) as frame:
             self.use_clock()
             E._framing_shot({"source_start": 90, "duration": 60}, {"speed": {"Percentage": 100}}, clip, 0.5)
-        self.assertAlmostEqual(frame.call_args[0][1], 4.0)
+        self.assertAlmostEqual(frame.call_args[0][1], (4 * 15 - 0.5) / 15)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
+    def test_each_frame_of_a_clip_can_be_pictured_even_the_last(self):
+        path = os.path.join(FOLDER, "count.mkv")  # frame n is grey level 2n
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=4", "-vf",
+                        "format=gray,geq=lum='2*N'", "-c:v", "ffv1", path], check=True)
+        self.use_clock()
+        for n in (0, 1, 2, 50, 99, 119):
+            frame, _ = E._framing_shot({"source_start": 20 if n >= 20 else 0, "duration": 100}, {"speed": {"Percentage": 100}},
+                                       {"path": path, "fps": 30}, (n - 20 if n >= 20 else n) / 100)
+            level = subprocess.run(["ffmpeg", "-v", "error", "-i", frame, "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True).stdout[0]
+            os.remove(frame)
+            self.assertAlmostEqual(level / 2, n, delta=0.6)
 
     def use_clock(self):
         p = mock.patch.object(E, "_clock", return_value=(30, False, {}))

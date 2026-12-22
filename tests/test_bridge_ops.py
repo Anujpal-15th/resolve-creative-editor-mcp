@@ -308,6 +308,8 @@ class On211(unittest.TestCase):
         self.edit("remove_look", "preview", item_ids=[a], what="grade")
         self.edit("remove_look", item_ids=[a], what="grade", confirm=True)
         self.assertEqual(E._b("grade_info", item_ids=[a])["items"][0]["version"], "Version 1")
+        for tools, lut in ((["Primary Balance", "Curves"], ""), (["Primary Balance"], "x.cube")):  # work added to our own version
+            self.assertIn("already has", E._graded({"known": True, "version": "RCE 1 from Version 1", "nodes": [{"tools": tools, "lut": lut}]}))
         self.legacy("set_grade", item_ids=[b], slope="2 2 2")  # the user's own grade
         self.assertIn("already has a grade", self.edit("grade", "blocked", fixes=[{"item_id": b, "look": "warm"}], confirm=True)["reason"])
         self.edit("remove_look", "blocked", item_ids=[b], what="grade", confirm=True)
@@ -380,10 +382,10 @@ class On211(unittest.TestCase):
     def test_edit_exports(self):
         out = tempfile.mkdtemp()
         for f in ("OTIO", "FCPXML", "EDL", "AAF", "DRT"):
-            self.edit("export_timeline", format=f, output=os.path.join(out, f))
+            self.edit("export_timeline", format=f, output=os.path.join(out, "x." + f.lower()))
         self.assertEqual(self.host.noted("export"), ["otio", "fcpxml", "edl", "aaf", "drt"])
         with self.assertRaises(FileExistsError):
-            self.edit("export_timeline", format="OTIO", output=os.path.join(out, "OTIO"))
+            self.edit("export_timeline", format="OTIO", output=os.path.join(out, "x.otio"))
         self.edit("export_srt", segments=[{"start": 0, "end": 1, "text": "caf\u00e9"}], output=os.path.join(out, "x.srt"))
 
     def test_edit_batch_and_audit(self):

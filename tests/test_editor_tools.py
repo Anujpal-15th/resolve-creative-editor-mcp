@@ -372,6 +372,13 @@ class Analysis(Base):
         last = E.run("audit_log", {"limit": 1})["entries"][0]
         self.assertEqual((last["tool"], last["status"]), ("edit__place_clips", "failed"))
 
+    def test_exports_only_write_their_own_kind_of_file(self):
+        folder = tempfile.mkdtemp()
+        for bad in (os.path.join(folder, "startup.bat"), "x.srt"):
+            with self.assertRaisesRegex(ValueError, "ending in .srt"):
+                E.run("export_srt", {"segments": [{"start": 0, "end": 1, "text": "calc.exe"}], "output": bad})
+        self.assertEqual(os.listdir(folder), [])
+
     def test_failed_srt_export_leaves_no_file(self):
         out = os.path.join(tempfile.mkdtemp(), "x.srt")
         with self.assertRaises(ValueError):

@@ -887,7 +887,7 @@ function OPS.grade_info(a)
     for k = 1, n or 0 do nodes[k] = { tools = each(try(g, "GetToolsInNode", k)), lut = try(g, "GetLUT", k) or "" } end
     local v = try(it, "GetCurrentVersion")
     out[i] = { id = it:GetUniqueId(), nodes = nodes, known = g ~= nil and n ~= nil and type(g.GetToolsInNode) ~= "nil",
-               version = type(v) == "table" and v.versionName or nil, versions = each(try(it, "GetVersionNameList", 0)) }
+               version = type(v) == "table" and v.versionName or nil, remote = type(v) == "table" and v.versionType == 1 or false, versions = each(try(it, "GetVersionNameList", 0)) }
   end
   return { items = out, color_science = proj():GetSetting("colorScienceMode") }
 end
@@ -916,13 +916,22 @@ end
 local FX = { Transform = true, Blur = true, BrightnessContrast = true, EllipseMask = true }
 local FX_PREFIX = "RCE "
 
+local function tools_in(comp)
+  local out = {}
+  for _, tool in pairs(comp:GetToolList(false) or {}) do
+    if tool.ID ~= "MediaIn" and tool.ID ~= "MediaOut" then out[#out + 1] = tool.ID end
+  end
+  table.sort(out)
+  return out
+end
+
 -- Tools besides the media in and out, over all compositions. An empty composition changes nothing.
 function fx_tools(it)
   local n = 0
   for _, name in ipairs(each(it:GetFusionCompNameList())) do
     local comp = it:GetFusionCompByName(name)
     if not comp then return 1 end  -- unreadable: treat as somebody's work
-    for _, tool in pairs(comp:GetToolList(false) or {}) do if tool.ID ~= "MediaIn" and tool.ID ~= "MediaOut" then n = n + 1 end end
+    n = n + #tools_in(comp)
   end
   return n
 end
@@ -985,7 +994,10 @@ function OPS.add_fx(a)
       last = tool
     end
     sink:ConnectInput("Input", last)
-    if not it:RenameFusionCompByName(names[1], FX_PREFIX .. a.name) then error("could not name the composition", 0) end
+    -- The name records what we built, so later additions by the user can be told apart and are never deleted.
+    local final = FX_PREFIX .. a.name .. " [" .. table.concat(tools_in(comp), ",") .. "]"
+    if not it:RenameFusionCompByName(names[1], final) then error("could not name the composition", 0) end
+    names[1] = final
     if empty and not it:DeleteFusionCompByName(empty) then error("could not replace the empty composition", 0) end
   end)
   if not ok then  -- this one is ours, so take it away again
@@ -1001,11 +1013,8 @@ function OPS.fx_info(a)
   for i, it in ipairs(find_items(a.item_ids)) do
     local comps = {}
     for k, name in ipairs(each(it:GetFusionCompNameList())) do
-      local tools, comp = {}, it:GetFusionCompByName(name)
-      for _, tool in pairs(comp and comp:GetToolList(false) or {}) do
-        if tool.ID ~= "MediaIn" and tool.ID ~= "MediaOut" then tools[#tools + 1] = tool.ID end
-      end
-      table.sort(tools)
+      local comp = it:GetFusionCompByName(name)
+      local tools = comp and tools_in(comp) or {}
       comps[k] = { name = name, tools = tools }
       local first = comp and comp:GetAttrs().COMPN_RenderStartTime
       if a.frames and first then
@@ -1024,7 +1033,9 @@ function OPS.remove_fx(a)
   local it = find_item(a.item_id)
   local info = OPS.fx_info({ item_ids = { a.item_id } })[1].comps
   if #info ~= 1 or info[1].name:sub(1, #FX_PREFIX) ~= FX_PREFIX then error("this clip has no effect made by this tool", 0) end
-  if table.concat(info[1].tools, ",") ~= table.concat(a.tools, ",") then error("the composition was changed since; remove it by hand", 0) end
+  if info[1].name:match("%[(.*)%]$") ~= table.concat(info[1].tools, ",") then
+    error("something was added to or taken from this effect since; remove it by hand on the Fusion page", 0)
+  end
   return { ok = drop_comp(it, info[1].name) and fx_tools(it) == 0 }
 end
 
@@ -1037,6 +1048,15 @@ function OPS.cut_to_new_timeline(a)
   local out = {}
   local ok, err = pcall(function()
     go_to_timeline(a.name)
+    for _, k in ipairs({ "timelineFrameRate", "timelineResolutionWidth", "timelineResolutionHeight" }) do
+      if tostring(t:GetSetting(k)) ~= tostring(home:GetSetting(k)) then
+        t:SetSetting("useCustomSettings", "1")
+        t:SetSetting(k, tostring(home:GetSetting(k)))
+      end
+      if tostring(t:GetSetting(k)) ~= tostring(home:GetSetting(k)) then
+        error("new timelines in this project get other settings (" .. k .. ") than the open one", 0)
+      end
+    end
     local list = {}
     for i, r in ipairs(a.ranges) do list[i] = { mediaPoolItem = c, startFrame = r[1], endFrame = r[2] } end
     pool():AppendToTimeline(list)
@@ -1046,7 +1066,10 @@ function OPS.cut_to_new_timeline(a)
     end
   end)
   go_to_timeline(home:GetName())
-  if not ok then error("timeline " .. a.name .. " was made but not filled: " .. tostring(err), 0) end
+  if not ok then
+    local empty = t:GetEndFrame() <= t:GetStartFrame() and pool():DeleteTimelines({ t })  -- ours, and nothing in it
+    error(tostring(err) .. (empty and "" or "; the unfinished timeline " .. a.name .. " was left in the media pool"), 0)
+  end
   return out
 end
 
@@ -1216,13 +1239,26 @@ function OPS.batch(a)
 end
 
 -- Each reply makes Resolve save a file, about 35 ms. Operations that change nothing skip the ack: running one that
--- nobody waits for any more does no harm, and its answer is ack enough.
+-- nobody waits for any more does no harm, and its answer is ack enough. Reads that can take long still ack.
 local READS = {}
-for _, k in ipairs({ "get_state", "list_timelines", "list_media", "list_timeline_items", "list_markers", "item_details",
-                     "list_render_presets", "render_status", "audio_modes", "grade_info", "fx_info", "probe_color", "probe_api" }) do READS[k] = true end
+for _, k in ipairs({ "get_state", "list_timelines", "list_timeline_items", "list_markers", "item_details", "audio_modes",
+                     "grade_info", "fx_info" }) do READS[k] = true end
+local function quick_read(op, args)
+  if not READS[op] then return false end
+  if #(args and args.item_ids or {}) > 50 then return false end
+  if op ~= "list_timeline_items" then return true end
+  local ok, n = pcall(function()  -- a long timeline takes a while to list
+    local t, n = tl(), 0
+    for _, kind in ipairs({ "video", "audio" }) do
+      for i = 1, t:GetTrackCount(kind) or 0 do n = n + #(t:GetItemListInTrack(kind, i) or {}) end
+    end
+    return n
+  end)
+  return not ok or n < 400
+end
 local function only_reads(req)
-  if req.op ~= "batch" then return READS[req.op] end
-  for _, call in ipairs(req.args and req.args.calls or {}) do if not READS[call.op] then return false end end
+  if req.op ~= "batch" then return quick_read(req.op, req.args) end
+  for _, call in ipairs(req.args and req.args.calls or {}) do if not quick_read(call.op, call.args) then return false end end
   return true
 end
 

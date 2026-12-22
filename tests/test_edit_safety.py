@@ -220,6 +220,92 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
         r = self.edit("place_clips", clips=[{"clip": "a.mp4", "end_frame": 30, "record": START}], confirm=True)
         self.assertIn("could not be checked", " ".join(r["_operation"]["warnings"]))
 
+    # ---------- grades, effects, cuts and captions ----------
+    picture = vars(T.On211)["picture"]
+
+    def test_nodes_the_user_adds_to_an_effect_are_never_deleted(self):
+        self.start("""function Item:GetNumNodes() self.comps[1]:AddTool("Blur"); return 1 end""")  # probe_color stands in for the user
+        self.picture()
+        i = self.place()["id"]
+        self.edit("add_effect", item_id=i, effects=[{"type": "blur"}], confirm=True)
+        self.legacy("probe_color", item_id=i)
+        with self.assertRaisesRegex(RuntimeError, "added to or taken"):
+            self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
+        self.assertEqual(E._b("fx_info", item_ids=[i])[0]["comps"][0]["tools"], ["Blur", "Blur"])
+
+    def test_undo_goes_back_to_the_version_that_was_active(self):
+        self.start()
+        self.picture()
+        i = self.place()["id"]
+        E._b("apply_cdl", item_id=i, version="mine", slope="1 1 1", offset="0 0 0", power="1 1 1", saturation="1")
+        E._b("load_version", item_id=i, name="Version 1")
+        self.edit("grade", fixes=[{"item_id": i, "look": "warm"}], confirm=True)
+        self.edit("grade", fixes=[{"item_id": i, "look": "cool"}], confirm=True)
+        self.edit("remove_look", item_ids=[i], what="grade", confirm=True)
+        self.assertEqual(E._b("grade_info", item_ids=[i])["items"][0]["version"], "Version 1")
+
+    def test_grade_that_stops_half_way_says_what_was_done(self):
+        self.start("""local av, k = Item.AddVersion, 0
+function Item:AddVersion(name) k = k + 1; if k == 2 then return false end; return av(self, name) end""")
+        self.picture()
+        ids = [self.place()["id"], self.place(START + 60)["id"]]
+        r = self.edit("grade", "partial", fixes=[{"item_id": i, "look": "warm"} for i in ids], confirm=True)
+        self.assertEqual(r["_operation"]["changes"]["clips_graded"], 1)
+        self.assertIn("stopped at", r["_operation"]["warnings"][0])
+
+    def test_playhead_trouble_does_not_hide_a_finished_grade(self):
+        self.start()
+        self.picture()
+        i = self.place()["id"]
+        self.nth("goto_timecode", 1, self.then_raise(TimeoutError("late")))
+        self.edit("grade", fixes=[{"item_id": i, "look": "warm"}], confirm=True)
+
+    def test_effect_that_cannot_be_finished_is_taken_away_again(self):
+        self.start("""local del = Item.DeleteFusionCompByName
+function Item:DeleteFusionCompByName(name) if name:find("^Composition") and #self.comps == 2 and not self.once then self.once = true; return false end
+  return del(self, name) end""")
+        self.picture()
+        i = self.place()["id"]
+        self.edit("add_effect", item_id=i, effects=[{"type": "blur"}], confirm=True)
+        E._b("remove_fx", item_id=i)
+        with self.assertRaisesRegex(RuntimeError, "could not replace"):
+            self.edit("add_effect", item_id=i, effects=[{"type": "blur"}], confirm=True)
+        self.assertEqual(E._b("item_details", item_ids=[i])[0]["fusion_tools"], 0)
+
+    def test_rough_cut_refuses_a_project_with_other_settings(self):
+        self.start("""local make = Pool.CreateEmptyTimeline
+function Pool:CreateEmptyTimeline(name) local t = make(self, name); t.settings.timelineFrameRate = "24"; return t end
+function Timeline:SetSetting() return false end""")
+        with self.assertRaisesRegex(RuntimeError, "timelineFrameRate"):
+            self.edit("rough_cut", clip="a.mp4", keep=[[0, 1]], name="cut", confirm=True)
+        self.assertEqual((E._b("list_timelines"), E._b("get_state")["timeline"]), (["Main"], "Main"))
+
+    def test_rough_cut_lists_only_pauses_it_removes(self):
+        self.start()
+        with mock.patch.object(M, "run_media_tool", return_value={"silence_intervals": [{"start": 3, "end": 3.9}, {"start": 6, "end": 8}]}):
+            plan = self.edit("rough_cut", "preview", clip="a.mp4", padding=0.5)["plan"]
+        self.assertEqual((plan["longest_pauses_removed"], plan["removes_seconds"]), ([{"at": 6.5, "seconds": 1.0}], 1.0))
+
+    def test_caption_problems_show_in_the_preview(self):
+        self.start()
+        self.place()
+        c = {"segments": [{"start": 0, "end": 1, "text": "x"}]}
+        self.edit("add_captions", "blocked", **c, track_index=1)
+        with self.assertRaisesRegex(ValueError, "size"):
+            self.edit("add_captions", **c, animation="pop", size="0.1")
+        self.assertEqual(E._b("list_timelines"), ["Main"], "no backup or track for an edit that never started")
+        names = [x["name"] for x in E.caption_cards([{"start": k, "end": k + 1, "text": "x"} for k in range(3)], 30, 0, "T" * 200, "1")]
+        self.assertEqual(len({n[:120] for n in names}), 3)
+
+    def test_slow_lists_are_acknowledged(self):
+        self.start("function Timeline:GetTrackCount(k) return k == 'video' and 1 or 0 end\nlocal g = Timeline.GetItemListInTrack\n"
+                   "function Timeline:GetItemListInTrack(k, i) if fusion:GetData('big') then local r = {}; for n = 1, 500 do r[n] = self.items[1] end; return r end; return g(self, k, i) end")
+        E._b("append_clips", clips=[{"clip": "a.mp4", "end_frame": 9, "record_frame": START}])
+        sent = self.watch_replies()
+        self.host.data["big"] = "1"
+        self.assertEqual(len(E._b("list_timeline_items", track_type="video")), 500)
+        self.assertEqual(sent, [True, False] if self.version == "21.1" else [], "the ack came first")
+
     # ---------- settings ----------
     def test_the_fade_you_do_not_mention_is_kept(self):
         self.start()
@@ -293,8 +379,8 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
 
     def test_frozen_and_fusion_clips_in_framing(self):
         with mock.patch.object(E, "_clock", return_value=(30, False, {})), mock.patch.object(E.framing, "source_frame") as f:
-            E._framing_shot({"source_start": 90, "duration": 60}, {"speed": {"Percentage": 0}}, {"path": "x"}, 0.5)
-        self.assertEqual(f.call_args[0][1], 3.0)
+            E._framing_shot({"source_start": 90, "duration": 60}, {"speed": {"Percentage": 0}}, {"path": "x", "fps": 30}, 0.5)
+        self.assertAlmostEqual(f.call_args[0][1], 89.5 / 30)
         why = E._framing_problem({"id": "x"}, {"media_id": "m", "fusion_comps": 1, "properties": {}}, {"path": "x"})
         self.assertIn("Fusion", why)
 
@@ -336,18 +422,22 @@ function Timeline:GetItemListInTrack(kind, i)  -- deleted clips stay listed for 
         os.rmdir(M.PREFS)
         self.assertEqual(self.layout(), [])
 
-    def test_only_edits_are_acknowledged_separately(self):
-        self.start()
+    def watch_replies(self):
+        """Whether each reply sent from now on is a bare ack. Fusion.prefs transport only."""
         sent = []
-        real = self.host.data.__class__.__setitem__
 
         class Watch(dict):
-            def __setitem__(d, k, v):
+            def __setitem__(self, k, v):
                 if k == "claude_bridge_res":
                     sent.append(v.endswith(":"))
-                real(d, k, v)
+                super().__setitem__(k, v)
+        self.host.data = Watch(self.host.data)
+        return sent
+
+    def test_only_edits_are_acknowledged_separately(self):
+        self.start()
+        sent = self.watch_replies()
         if self.version == "21.1":
-            self.host.data = Watch(self.host.data)
             self.legacy("get_state")
             E._items()
             self.assertEqual(sent, [False, False], "two reads, two answers")
