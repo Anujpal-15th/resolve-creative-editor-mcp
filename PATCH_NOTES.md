@@ -1,5 +1,21 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Edits can no longer lose or misplace work (2026-12-22)
+
+Found by an adversarial review, each reproduced on a misbehaving fake Resolve first (`tests/test_edit_safety.py`).
+
+- Every edit now names its project and timeline. If another timeline was opened meanwhile, the bridge goes back before
+  acting; in another project it refuses. A confirm is refused if the preview was made on a different timeline.
+- Moving a clip with two linked audio tracks mixed them up or lost one. Each clip now gets its own temporary track.
+- A timeout, a lost grade, a refused track or a refused link during a move is now rolled back or reported, never "success".
+  Clean-up removes clips from calls that failed late, and says so if anything is left. Errors name the backup timeline.
+- The bridge skips a request whose caller has already given up, so "not running" really means nothing was done.
+- `set_fades` keeps the fade you don't mention. `copy_grade`, `set_speed` and `normalize_audio` make a backup first.
+- Only a real `true` confirms. One unknown id stops an edit before it changes anything.
+- Also: moves before the timeline start or onto a linked clip's track, missing sound in a placement, drop-frame Text+
+  positions, track locks that were already on, captions at 24 and 60 fps, frozen clips in framing, torn audit lines,
+  a user's clip in the "Claude Bridge" bin on 21.2, and `setup.sh` stopping before it copied the bridge.
+
 ## Framing tools (2026-12-22)
 
 - `edit__review_framing` returns a picture of each clip as framed now, with a rule-of-thirds grid.

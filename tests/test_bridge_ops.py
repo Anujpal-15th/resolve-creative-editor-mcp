@@ -26,8 +26,9 @@ CALLED = {"legacy": set(), "edit": set()}
 
 
 class Host(threading.Thread):
-    def __init__(self, folder, version):
+    def __init__(self, folder, version, extra=""):
         super().__init__(daemon=True)
+        self.extra = extra  # Lua added to the fake, to make it misbehave
         self.folder, self.version, self.data, self.notes, self.error = folder, version, {}, [], None
 
     def noted(self, key):
@@ -60,7 +61,7 @@ class Host(threading.Thread):
                 lua.execute("loadfile = nil; dofile = nil")
                 g.bmd.fileexists = os.path.exists
                 g.fusion.RunScript = lambda _, p: lua.execute(pathlib.Path(p).read_text(encoding="utf-8"))
-            lua.execute((ROOT / "tests" / "fake_resolve.lua").read_text(encoding="utf-8"))
+            lua.execute((ROOT / "tests" / "fake_resolve.lua").read_text(encoding="utf-8") + "\n" + self.extra)
             lua.execute((ROOT / "resolve_bridge.lua").read_text(encoding="utf-8"))
         except Exception as exc:
             self.error = exc
@@ -71,6 +72,9 @@ class On211(unittest.TestCase):
     version = "21.1"
 
     def setUp(self):
+        self.start()
+
+    def start(self, extra=""):
         folder = tempfile.mkdtemp()
         for name, value in (("DIR", folder), ("PREFS", os.path.join(folder, "Fusion.prefs")),
                             ("REPLY_CSV", os.path.join(folder, "reply.csv")),
@@ -78,7 +82,7 @@ class On211(unittest.TestCase):
             patch = mock.patch.object(M, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        self.host = Host(folder, self.version)
+        self.host = Host(folder, self.version, extra)
         self.host.start()
         self.addCleanup(self.host.join, 3)
         self.addCleanup(self.host.data.__setitem__, "claude_bridge_inst", "stopped")

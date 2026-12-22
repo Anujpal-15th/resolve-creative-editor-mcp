@@ -30,8 +30,7 @@ OFFLINE_UPSTREAM = {"knowledge", "media_analysis", "setup"}
 # Legacy tools that destroy work or start long jobs need an explicit confirm=true.
 GUARDED_LEGACY = {"delete_items", "start_render"}
 READ_ONLY_LEGACY = {"get_state", "list_timelines", "list_media", "list_timeline_items", "list_markers", "probe_color",
-                    "export_frame", "list_render_presets", "render_status", "goto_timecode", "open_page",
-                    "set_current_timeline"}
+                    "export_frame", "list_render_presets", "render_status", "goto_timecode", "open_page"}
 INSTRUCTIONS = """Controls DaVinci Resolve. On free Resolve use edit__ (preferred) and legacy__; resolve__ timeline tools need Studio.
 Start with edit__timeline_summary (the user may have edited by hand), then edit__inspect_range for the part you will change.
 Destructive edit__ tools return a preview first: show it to the user, then repeat with confirm=true. Use edit__batch for
@@ -180,7 +179,7 @@ def _edit_tools() -> list[dict[str, Any]]:
 def _run_edit_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     import editor_tools
     try:
-        result = editor_tools.run(name, args)
+        result = editor_tools.run(name, {k: v for k, v in args.items() if k != "backup"})  # only batch may skip backups
         content = []
         for image in result.pop("_images", []):
             content += [{"type": "text", "text": image["label"]},

@@ -1,0 +1,289 @@
+"""Ways an edit used to lose or misplace work, each reproduced through the real bridge on a misbehaving fake Resolve."""
+import json, os, tempfile, unittest
+from unittest import mock
+
+import test_bridge_ops as T
+
+E, M, START = T.E, T.M, T.START
+OVERWRITE = """local ap = Pool.AppendToTimeline
+function Pool:AppendToTimeline(specs)  -- a new clip replaces what is under it on its track
+  local before = {}; for _, x in ipairs(project.current.items) do before[x] = true end
+  local out = ap(self, specs)
+  for _, n in ipairs(out) do for i = #project.current.items, 1, -1 do local o = project.current.items[i]
+    if before[o] and o.kind == n.kind and o.track == n.track and o.start < n:GetEnd() and n.start < o:GetEnd() then
+      table.remove(project.current.items, i) end end end
+  return out end
+"""
+
+
+@unittest.skipUnless(T.lua_mod, "needs lupa")
+class Safety(unittest.TestCase):
+    version = "21.1"
+    start, legacy, edit, place = (vars(T.On211)[n] for n in ("start", "legacy", "edit", "place"))
+
+    def layout(self):
+        E.invalidate()
+        return sorted((x["track_type"][0] + str(x["track"]), x["start"] - START, x["duration"]) for x in E._items())
+
+    def nth(self, op, n, act):
+        """Replaces the nth call of one bridge operation with act(do_it_really)."""
+        real, seen = M.call_bridge, [0]
+
+        def call(name, args, **kw):
+            if name == op:
+                seen[0] += 1
+                if seen[0] == n:
+                    return act(lambda: real(name, args, **kw))
+            return real(name, args, **kw)
+        p = mock.patch.object(M, "call_bridge", call)
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def then_raise(exc):
+        def act(do):
+            do()
+            raise exc
+        return act
+
+    def two_timelines(self):
+        self.legacy("create_timeline", name="B")
+        self.place(START, 60)
+        self.legacy("set_current_timeline", name="Main")
+
+    # ---------- the right timeline ----------
+    def test_edit_after_switching_timeline_sees_the_new_timeline(self):
+        self.start()
+        self.two_timelines()
+        self.edit("timeline_summary", None)
+        M.run_tool("set_current_timeline", {"name": "B"})  # without clearing the cache, as another program would
+        self.edit("place_clips", "blocked", clips=[{"clip": "a.mp4", "end_frame": 30, "record": START + 10}], confirm=True)
+        self.assertTrue(self.edit("snapshot_timeline")["snapshot"].startswith("B "))
+
+    def test_timeline_opened_by_the_user_mid_move_is_left_alone(self):
+        self.start("""local dc = Timeline.DeleteClips
+function Timeline:DeleteClips(l) local ok = dc(self, l)
+  if fusion:GetData("sw") then for _, t in ipairs(project.timelines) do if t.name == "B" then project.current = t end end end
+  return ok end""")
+        self.legacy("create_timeline", name="B")
+        self.legacy("set_current_timeline", name="Main")
+        i = self.place()["id"]
+        self.host.data["sw"] = "1"
+        self.edit("move_item", item_id=i, record=START + 200, confirm=True)
+        del self.host.data["sw"]
+        self.assertEqual(self.layout(), [("a1", 200, 60), ("v1", 200, 60)])
+        self.legacy("set_current_timeline", name="B")
+        self.assertEqual(self.layout(), [])
+
+    def test_edit_for_another_project_is_refused(self):
+        self.start()
+        r = M.call_bridge("add_track", {"track_type": "video"}, target={"project": "other", "timeline": "Main"})
+        self.assertIn("is open, but this edit is for other", r["error"])
+
+    def test_confirm_on_another_timeline_than_the_preview_is_refused(self):
+        self.start()
+        self.legacy("create_timeline", name="B")
+        self.legacy("set_current_timeline", name="Main")
+        a = {"clips": [{"clip": "a.mp4", "end_frame": 30, "record": START}]}
+        self.edit("place_clips", "preview", **a)
+        self.legacy("set_current_timeline", name="B")
+        self.assertIn("previewed on demo / Main", self.edit("place_clips", "blocked", **a, confirm=True)["reason"])
+        self.assertEqual(self.layout(), [])
+
+    # ---------- move and trim ----------
+    def linked_pair(self):
+        """A video clip linked to audio on A1 (-3 dB) and A2 (-20 dB)."""
+        v = self.place()["id"]
+        self.legacy("add_track", track_type="audio")
+        self.legacy("append_clips", clips=[{"clip": "a.mp4", "start_frame": 30, "end_frame": 90, "record_frame": START, "track_index": 2, "media_type": 2}])
+        E._b("link_items", item_ids=[x["id"] for x in E._items()])
+        for x in E._items():
+            if x["track_type"] == "audio":
+                self.edit("set_audio", item_ids=[x["id"]], volume_db={1: -3, 2: -20}[x["track"]])
+        return v
+
+    def test_two_linked_audio_tracks_survive_a_move(self):
+        dedupe = """function Item:GetLinkedItems() local s, r = {}, {}
+  for _, x in ipairs(self.linked) do if not s[x] then s[x] = true; r[#r + 1] = x end end; return list(r) end
+"""
+        for extra in (dedupe, dedupe + OVERWRITE):
+            with self.subTest(overwrites=extra != dedupe):
+                self.start(extra)
+                self.edit("move_item", item_id=self.linked_pair(), record=START + 200, confirm=True)
+                self.assertEqual(self.layout(), [("a1", 200, 60), ("a2", 200, 60), ("v1", 200, 60)])
+                items = {x["id"]: x["track"] for x in E._items() if x["track_type"] == "audio"}
+                self.assertEqual({items[d["id"]]: d["properties"]["AudioVolume"] for d in E._b("item_details", item_ids=list(items))}, {1: -3, 2: -20})
+
+    def test_timeout_on_a_delete_that_happened_still_finishes(self):
+        self.start()
+        i = self.place()["id"]
+        self.nth("delete_items", 1, self.then_raise(TimeoutError("late")))
+        self.edit("move_item", item_id=i, record=START + 200, confirm=True)
+        self.assertEqual(self.layout(), [("a1", 200, 60), ("v1", 200, 60)])
+
+    def test_late_failures_leave_the_original_and_nothing_else(self):
+        for op, n in (("append_clips", 1), ("copy_settings", 1), ("copy_settings", 3), ("append_clips", 3)):
+            with self.subTest(op=op, call=n):
+                self.start()
+                i = self.place()["id"]
+                self.nth(op, n, self.then_raise(TimeoutError("late")))
+                r = self.edit("move_item", "failed", item_id=i, record=START + 200, confirm=True)
+                self.assertTrue(r["snapshot"])
+                self.assertEqual(self.layout(), [("a1", 0, 60), ("v1", 0, 60)])
+                self.assertEqual(E._b("add_track", track_type="video")["count"], 2, "temporary tracks removed")
+
+    def test_grade_lost_in_the_final_copy_is_not_a_success(self):
+        self.start("""local cg, k = Item.CopyGrades, 0
+function Item:CopyGrades(to) k = k + 1; if k == 2 then return false end; return cg(self, to) end
+function Item:GetNumNodes() return self.grade or "none" end""")
+        i = self.place()["id"]
+        self.legacy("set_grade", item_ids=[i], slope="2 2 2")
+        self.edit("move_item", "failed", item_id=i, record=START + 200, confirm=True)
+        v = next(x["id"] for x in E._items() if x["track_type"] == "video")
+        self.assertEqual(self.legacy("probe_color", item_id=v)["item_nodes"], "2 2 2")
+
+    def test_refused_track_stops_before_touching_the_users_track(self):
+        self.start("function Timeline:AddTrack() return false end")
+        i = self.place()["id"]
+        self.assertIn("did not add", self.edit("trim_item", "failed", item_id=i, tail_frames=10, confirm=True)["reason"])
+        self.assertEqual(self.layout(), [("a1", 0, 60), ("v1", 0, 60)])
+
+    def test_leftovers_and_lost_links_are_reported(self):
+        self.start("""local dc, k = Timeline.DeleteClips, 0
+function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; return dc(self, l) end""")
+        r = self.edit("move_item", "partial", item_id=self.place()["id"], record=START + 200, confirm=True)
+        self.assertIn("may be left on V2, A2", " ".join(r["_operation"]["warnings"]))
+        self.start()
+        i = self.place()["id"]
+        self.nth("link_items", 1, lambda do: {"ok": True, "result": {"ok": False}})
+        r = self.edit("move_item", "partial", item_id=i, record=START + 200, confirm=True)
+        self.assertIn("link", " ".join(r["_operation"]["warnings"]))
+
+    def test_impossible_destinations_are_refused(self):
+        self.start()
+        i = self.place()["id"]
+        self.edit("move_item", "blocked", item_id=i, record=5, confirm=True)
+        self.edit("place_clips", "blocked", clips=[{"clip": "a.mp4", "record": 5}], confirm=True)
+        self.legacy("add_track", track_type="video")
+        self.legacy("append_clips", clips=[{"clip": "a.mp4", "end_frame": 60, "record_frame": START, "track_index": 2, "media_type": 1}])
+        E._b("link_items", item_ids=[x["id"] for x in E._items() if x["track_type"] == "video"])
+        self.assertIn("same track", self.edit("move_item", "blocked", item_id=i, record=START + 200, track_index=2)["reason"])
+
+    # ---------- settings ----------
+    def test_the_fade_you_do_not_mention_is_kept(self):
+        self.start()
+        i = self.place()["id"]
+        self.edit("set_fades", item_ids=[i], fade_in=6)
+        self.edit("set_fades", item_ids=[i], fade_out=8)
+        self.assertEqual(E._b("item_details", item_ids=[i])[0]["fades"], {"FadeIn": 6, "FadeOut": 8})
+        self.edit("set_fades", "blocked", item_ids=[i])
+
+    def test_only_true_confirms(self):
+        self.start()
+        self.edit("place_clips", "preview", clips=[{"clip": "a.mp4", "end_frame": 30, "record": START}], confirm="false")
+        self.assertEqual(self.layout(), [])
+        i = self.place()["id"]
+        self.edit("set_enabled", "blocked", item_ids=[i], enabled="false")
+
+    def test_one_unknown_id_changes_nothing(self):
+        self.start()
+        a, b = self.place()["id"], self.place(START + 60)["id"]
+        for tool, args in (("set_enabled", {"enabled": False}), ("set_fades", {"fade_in": 5}), ("set_audio", {"volume_db": -9})):
+            with self.assertRaisesRegex(RuntimeError, "not found"):
+                E.run(tool, {"item_ids": [a, "gone", b], **args})
+        d = E._b("item_details", item_ids=[a])[0]
+        self.assertEqual((d["enabled"], d["fades"]["FadeIn"]), (True, 0))
+
+    def test_grade_copy_speed_and_loudness_make_a_backup(self):
+        self.start()
+        a, b = self.place()["id"], self.place(START + 60)["id"]
+        sound = next(x["id"] for x in E._items() if x["track_type"] == "audio")
+        for tool, args in (("copy_grade", {"from_id": a, "to_ids": [b]}), ("normalize_audio", {"item_ids": [sound]}), ("set_speed", {"item_id": b, "percentage": 50})):
+            self.assertIn(self.edit(tool, **args, confirm=True)["snapshot"], E._b("list_timelines"))
+
+    def test_error_half_way_names_the_backup(self):
+        self.start()
+        ids = [self.place()["id"], self.place(START + 60)["id"]]
+        frame = os.path.join(tempfile.mkdtemp(), "f.png")
+
+        def source_frame(path, seconds):
+            open(frame, "wb").close()
+            return frame, (1920, 1080)
+        self.nth("set_item_properties", 2, self.then_raise(TimeoutError("late")))
+        with mock.patch.object(E.framing, "source_frame", source_frame), self.assertRaisesRegex(TimeoutError, "Backup timeline: Main before reframe"):
+            E.run("fix_framing", {"fixes": [{"item_id": i, "zoom": 1.2} for i in ids], "confirm": True})
+
+    def test_placement_checks_the_sound_too(self):
+        self.start()
+        self.legacy("add_track", track_type="video")
+        r = E.run("place_clips", {"clips": [{"clip": "a.mp4", "end_frame": 30, "record": START, "track_index": 2}], "confirm": True})
+        self.assertEqual(r["_operation"]["status"], "partial", "there is no A2, so the sound is missing")
+
+    def test_bad_batch_is_refused_before_the_first_step(self):
+        self.start()
+        i = self.place()["id"]
+        self.edit("batch", "blocked", confirm=True, operations=[
+            {"tool": "set_enabled", "args": {"item_ids": [i], "enabled": False}}, {"tool": "set_fades", "args": "oops"}])
+        self.assertTrue(E._b("item_details", item_ids=[i])[0]["enabled"])
+
+    def test_torn_audit_line_is_skipped(self):
+        self.start()
+        self.place()
+        with open(E.AUDIT, "a", encoding="utf-8") as f:
+            f.write('{"time": "2026\n')
+        self.assertEqual(self.edit("audit_log", None, limit=1)["entries"][0]["tool"], "edit__place_clips")
+
+    def test_captions_never_outlast_a_five_second_title(self):
+        card = [{"start": 0, "end": 7, "text": "x"}]
+        self.assertEqual([c["frames"] for c in E.caption_cards(card, 24, 0, "T")], [120, 48])
+        self.assertEqual([c["frames"] for c in E.caption_cards(card, 60, 0, "T")], [300, 120])
+
+    def test_frozen_and_fusion_clips_in_framing(self):
+        with mock.patch.object(E, "_clock", return_value=(30, False, {})), mock.patch.object(E.framing, "source_frame") as f:
+            E._framing_shot({"source_start": 90, "duration": 60}, {"speed": {"Percentage": 0}}, {"path": "x"}, 0.5)
+        self.assertEqual(f.call_args[0][1], 3.0)
+        why = E._framing_problem({"id": "x"}, {"media_id": "m", "fusion_comps": 1, "properties": {}}, {"path": "x"})
+        self.assertIn("Fusion", why)
+
+    # ---------- the bridge itself ----------
+    def test_nothing_runs_when_the_caller_was_told_it_did_not(self):
+        self.start()
+        spec = {"clips": [{"clip": "a.mp4", "end_frame": 30, "record_frame": START, "track_index": 1}]}
+        self.legacy("get_state")
+        os.remove(M.PREFS)
+        os.mkdir(M.PREFS)  # the bridge can't write its replies
+        with self.assertRaises(ConnectionError):
+            M.call_bridge("append_clips", spec, timeout=3, ack_timeout=1)
+        os.rmdir(M.PREFS)
+        self.assertEqual(self.layout(), [])
+
+    def test_numbers_json_cannot_carry_are_named(self):
+        self.start()
+        with self.assertRaisesRegex(ValueError, "JSON"):
+            M.call_bridge("set_speed", {"percentage": float("nan")})
+
+    def test_text_plus_on_drop_frame_and_locked_tracks(self):
+        self.start("""local lock = { true }
+function Timeline:SetTrackLock(k, i, v) lock[i] = v; note("lock", i .. tostring(v)); return true end
+function Timeline:GetIsTrackLocked(k, i) return lock[i] or false end
+function Timeline:SetCurrentTimecode(tc) note("tc", tc); self.tc, self.playhead = tc, 0; return true end""")
+        E._b("set_timeline_settings", settings={"timelineFrameRate": "29.97", "timelineDropFrameTimecode": "1"})
+        frames = (107892, 107892 + 1800, 107892 + 17982, 107892 + 300)
+        self.legacy("add_text_plus", items=[{"text": "x", "record_frame": f} for f in frames], lock_video_tracks=[1, 2])
+        self.assertEqual(self.host.noted("tc"), [E._tc(f) for f in frames])
+        self.assertEqual(self.host.noted("lock"), ["2true", "2false"], "V1 was locked by the user and stays locked")
+
+
+@unittest.skipUnless(T.lua_mod, "needs lupa")
+class On212(Safety):
+    version = "21.2"
+    test_nothing_runs_when_the_caller_was_told_it_did_not = None  # about Fusion.prefs
+
+    def test_users_clip_in_our_bin_keeps_its_comments(self):
+        self.start("""root.subs[1] = new_folder("Claude Bridge"); local h = new_clip("holiday.mp4", 9, "30", "x"); h.Comments = "my notes"
+root.subs[1].clips = { h }; function resolve.GetVersionString() return h.Comments end""")
+        self.assertEqual(self.legacy("get_state")["resolve"], "my notes")
+
+
+if __name__ == "__main__":
+    unittest.main()

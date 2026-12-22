@@ -31,7 +31,7 @@ SEGMENTS = {"type": "array", "items": {"type": "object", "properties": {"start":
             "description": "Caption lines in seconds. Omit to transcribe `path` instead."}
 AUDIT = os.path.join(M.DIR, "audit.jsonl")
 CAPTION_BIN = "Captions (Resolve Creative Editor)"
-MAX_CARD_FRAMES = 150  # Text+ is inserted at Resolve's standard 5 s length and can't be lengthened by script
+CARD_SECONDS = 5  # Text+ is inserted at Resolve's standard 5 s length and can't be lengthened by script
 
 
 def T(name, desc, props=None, req=()):
@@ -173,6 +173,9 @@ def seconds_to_frames(seconds, fps):
 
 # ---------- bridge access, cache, audit ----------
 _cache = {}
+_target = None  # {project, timeline} of the edit in progress; every bridge call in it is held to that timeline
+_backup = None  # newest backup made by the edit in progress
+_previewed = {}  # what was previewed -> the timeline it was previewed on
 
 
 def invalidate():
@@ -180,7 +183,7 @@ def invalidate():
 
 
 def _b(op, **args):
-    res = M.call_bridge(op, args)
+    res = M.call_bridge(op, args, target=_target) if _target else M.call_bridge(op, args)
     if not res.get("ok"):
         raise RuntimeError(res.get("error", "bridge error"))
     return res.get("result")
@@ -332,8 +335,10 @@ def snapshot_timeline(a):
     current = _state()["timeline"]
     if not current:
         return _blocked("no current timeline")
+    global _backup
     name = f"{current} {a.get('label') or 'backup'} {time.strftime('%Y%m%d-%H%M%S')}"
     _b("duplicate_timeline", name=name)  # Resolve makes the copy current
+    _backup = name
     _b("set_current_timeline", name=current)  # the bridge retries until Resolve stays on it
     invalidate()
     ok = name in _list(_b("list_timelines")) and _b("get_state")["timeline"] == current
@@ -369,12 +374,15 @@ def _timeline_frames(clip, source_frames, fps):
 
 def place_clips(a):
     plan, warnings = [], []
-    fps, _, _ = _clock()
+    fps, _, state = _clock()
+    start = state["timeline_start_frame"]
     for spec in a["clips"]:
         clip = _clip(spec["clip"])
         first = spec.get("start_frame") or 0
         last = spec.get("end_frame") or int(float(clip.get("frames") or 0))
         record, track = _frame(spec["record"]), spec.get("track_index") or 1
+        if record < start:
+            return _blocked(f"{clip['name']}: {_tc(max(0, record))} is before the timeline starts ({_tc(start)})")
         if last <= first:
             return _blocked(f"{clip['name']}: end_frame must be greater than start_frame")
         kinds = {1: ["video"], 2: ["audio"]}.get(spec.get("media_type"), ["video", "audio"])
@@ -388,7 +396,8 @@ def place_clips(a):
                 if (kind in p_kinds and p["track_index"] == track and p["record_frame"] < record + length
                         and record < p["record_frame"] + p["frames"]):
                     return _blocked(f"{clip['name']} overlaps {p['name']} in this same request at {_tc(record)}")
-        plan.append({"clip": clip["id"], "name": clip["name"], "start_frame": first, "end_frame": last,
+        has = {k for k in kinds if k in (clip.get("type") or "").lower()} or set(kinds[:1])
+        plan.append({"clip": clip["id"], "name": clip["name"], "lands_on": sorted(has), "start_frame": first, "end_frame": last,
                      "record_frame": record, "track_index": track, "media_type": spec.get("media_type"),
                      "at": _tc(record), "frames": length})
     if not a.get("confirm"):
@@ -396,8 +405,9 @@ def place_clips(a):
     _b("append_clips", clips=[{k: p[k] for k in ("clip", "start_frame", "end_frame", "record_frame", "track_index",
                                                   "media_type") if p[k] is not None} for p in plan])
     invalidate()
-    landed = sum(1 for p in plan if any(x["start"] == p["record_frame"] and x["track"] == p["track_index"]
-                                        and x["name"] == p["name"] for x in _items()))
+    landed = sum(1 for p in plan if all(any(x["start"] == p["record_frame"] and x["track"] == p["track_index"]
+                                            and x["name"] == p["name"] and x["track_type"] == kind for x in _items())
+                                        for kind in p["lands_on"]))
     return _op("success" if landed == len(plan) else "partial", landed == len(plan), {"clips_placed": landed})
 
 
@@ -418,7 +428,7 @@ def _plan_replace(item_id, include_linked, new_range):
     root = _list(_b("item_details", item_ids=[item_id]))[0]
     ids = [item_id] + [i for i in (root.get("linked") or []) if include_linked and i in items]
     details = {d["id"]: d for d in _list(_b("item_details", item_ids=ids))}
-    fps, _, _ = _clock()
+    fps, _, state = _clock()
     plan = []
     for i in ids:
         item, d = items[i], details[i]
@@ -432,6 +442,12 @@ def _plan_replace(item_id, include_linked, new_range):
         frames = int(float(media.get("frames") or 0))
         if first < 0 or last <= first or (frames and last > frames):
             return f"{item['name']}: source range {first}-{last} is outside the clip (0-{frames})"
+        if record < state["timeline_start_frame"]:
+            return f"{item['name']} would start before the timeline does"
+        for p in plan:
+            if (p["item"]["track_type"] == item["track_type"] and p["track"] == track
+                    and p["record"] < record + last - first and record < p["record"] + p["last"] - p["first"]):
+                return f"{item['name']} and its linked clip {p['item']['name']} would both land on the same track"
         hit = _collides(item["track_type"], track, record, record + last - first, ignore=ids)
         if hit:
             return f"{item['name']} would overwrite {hit['name']} at {_tc(hit['start'])}"
@@ -464,61 +480,69 @@ def _matches(old, new):
 
 
 def _replace(plan, backup=True):
+    def copy(source, dest, kind, shift):
+        report = _b("copy_settings", from_id=source, to_id=dest, kind=kind, marker_shift=shift)
+        if report["failed"]:  # grades can't be read back, so this report is the only sign that one was lost
+            raise RuntimeError(f"could not copy {', '.join(report['failed'])}")
     """Build replacements on staging tracks, copy settings, then swap. Original survives any failure before the swap."""
     snapshot = snapshot_timeline({"label": "before edit"}).get("snapshot") if backup else None
-    staging, staged, done = {}, [], []
+    invalidate()
+    before = {x["id"] for x in _items()}
+    staging, done = [], []  # staging: one new (kind, track) per clip, so linked clips never share one
 
-    def stage_track(kind):
-        if kind not in staging:
-            staging[kind] = _b("add_track", track_type=kind)["count"]
-        return staging[kind]
+    def strays(places):
+        """Clips this edit added at these (kind, track, frame) places, even if the call that added them failed."""
+        invalidate()
+        return [x["id"] for x in _items() if x["id"] not in before and (x["track_type"], x["track"], x["start"]) in places]
 
     def cleanup():
-        if staged:
-            _b("delete_items", item_ids=[s["id"] for s in staged])
-        for kind, track in staging.items():
-            try:
+        """Removes the temporary clips and tracks. Returns a warning for anything left behind."""
+        try:
+            extra = strays({(kind, track, p["record"]) for kind, track in staging for p in plan})
+            if extra:
+                _b("delete_items", item_ids=extra)
+            for kind, track in reversed(staging):
                 _b("delete_empty_track", track_type=kind, track=track)
-            except RuntimeError:
-                pass
-        invalidate()
+            return []
+        except Exception as exc:
+            tracks = ", ".join(f"{k[0].upper()}{t}" for k, t in staging)
+            return [f"temporary copies or tracks may be left on {tracks}: {exc}. Check before deleting them by hand"]
+        finally:
+            invalidate()
 
     try:
         for p in plan:
             kind = p["item"]["track_type"]
-            s = _append_one(p["media_id"], kind, p["first"], p["last"], p["record"], stage_track(kind))
-            staged.append(s)
-            report = _b("copy_settings", from_id=p["item"]["id"], to_id=s["id"], kind=kind, marker_shift=p["shift"])
-            if report["failed"]:
-                raise RuntimeError(f"could not copy {', '.join(report['failed'])} to the replacement")
+            staging.append((kind, _b("add_track", track_type=kind)["count"]))
+            s = _append_one(p["media_id"], kind, p["first"], p["last"], p["record"], staging[-1][1])
+            copy(p["item"]["id"], s["id"], kind, p["shift"])
             p["staged"] = s
     except Exception as exc:
-        cleanup()
-        return _op("failed", reason=f"nothing changed: {exc}", snapshot=snapshot)
+        return _op("failed", reason=f"the original was not touched: {exc}", snapshot=snapshot, warnings=cleanup())
 
     refused = "Resolve refused to remove the original"
     try:
         _b("delete_items", item_ids=[p["item"]["id"] for p in plan])
-    except RuntimeError as exc:
+    except Exception as exc:  # a timeout too: the delete may still have happened, so look
         refused = str(exc)
     invalidate()
     present = {x["id"] for x in _items()}  # trust the timeline, not the return value
     kept = [p for p in plan if p["item"]["id"] in present]
     if len(kept) == len(plan):
-        cleanup()
-        return _op("failed", reason=f"nothing changed: {refused}", snapshot=snapshot)
+        return _op("failed", reason=f"the original was not touched: {refused}", snapshot=snapshot, warnings=cleanup())
     try:
         if kept:
             raise RuntimeError("Resolve removed only some of the linked items")
         for p in plan:
             kind = p["item"]["track_type"]
             n = _append_one(p["media_id"], kind, p["first"], p["last"], p["record"], p["track"])
-            _b("copy_settings", from_id=p["staged"]["id"], to_id=n["id"], kind=kind, marker_shift=0)
             done.append((p, n))
+            copy(p["staged"]["id"], n["id"], kind, 0)
     except Exception as exc:
         try:
-            for p, n in done:
-                _b("delete_items", item_ids=[n["id"]])
+            extra = strays({(p["item"]["track_type"], p["track"], p["record"]) for p in plan})
+            if extra:
+                _b("delete_items", item_ids=extra)
             restored = [p["item"]["id"] for p in kept]
             for p in plan:
                 if p in kept:
@@ -526,8 +550,7 @@ def _replace(plan, backup=True):
                 item = p["item"]
                 r = _append_one(p["media_id"], item["track_type"], item["source_start"],
                                 item["source_start"] + item["duration"], item["start"], item["track"])
-                _b("copy_settings", from_id=p["staged"]["id"], to_id=r["id"], kind=item["track_type"],
-                   marker_shift=p["first"] - item["source_start"])
+                copy(p["staged"]["id"], r["id"], item["track_type"], p["first"] - item["source_start"])
                 restored.append(r["id"])
             if len(restored) > 1:
                 _b("link_items", item_ids=restored)
@@ -535,20 +558,20 @@ def _replace(plan, backup=True):
             return _op("failed", reason=f"swap failed ({exc}) and rebuilding the original failed too ({again})",
                        snapshot=snapshot, warnings=[
                            "the timeline is incomplete: press Ctrl+Z in Resolve or use the backup timeline",
-                           f"copies with the clip settings are on temporary tracks {staging}"])
-        cleanup()
+                           "copies with the clip settings are on temporary tracks "
+                           + ", ".join(f"{k[0].upper()}{t}" for k, t in staging)])
+        left = cleanup()
         return _op("failed", reason=f"swap failed ({exc}); the original was rebuilt with its settings",
-                   snapshot=snapshot, warnings=["keyframes on the original are lost"])
+                   snapshot=snapshot, warnings=["keyframes on the original are lost"] + left)
 
-    if len(done) > 1:
-        _b("link_items", item_ids=[n["id"] for _, n in done])
+    relinked = len(done) < 2 or _b("link_items", item_ids=[n["id"] for _, n in done]).get("ok")
     after = {d["id"]: d for d in _list(_b("item_details", item_ids=[n["id"] for _, n in done]))}
-    problems = []
+    problems = [] if relinked else ["Resolve did not link the moved clips to each other again"]
     for p, n in done:
         diff = _matches(p["detail"], after[n["id"]])
         if diff:
             problems.append(f"{p['item']['name']}: {', '.join(diff)} differ")
-    cleanup()
+    problems += cleanup()
     changes = [{"item": p["item"]["name"], "track": f"{p['item']['track_type'][0].upper()}{p['track']}",
                 "from": [_tc(p["item"]["start"]), p["item"]["duration"]], "to": [_tc(p["record"]), p["last"] - p["first"]],
                 "new_id": n["id"]} for p, n in done]
@@ -589,20 +612,28 @@ def trim_item(a):
 
 
 # ---------- clip settings ----------
+def _backup_first(a, label):
+    return snapshot_timeline({"label": label}).get("snapshot") if a.get("backup", True) else None
+
+
 def set_enabled(a):
-    r = _b("set_enabled", item_ids=a["item_ids"], enabled=bool(a["enabled"]))
+    if not isinstance(a["enabled"], bool):
+        return _blocked("enabled must be true or false")
+    r = _b("set_enabled", item_ids=a["item_ids"], enabled=a["enabled"])
     got = [d.get("enabled") for d in _list(_b("item_details", item_ids=a["item_ids"]))]
-    ok = all(e == bool(a["enabled"]) for e in got)
+    ok = all(e == a["enabled"] for e in got)
     return _op("success" if ok else "partial", ok, {"items_changed": r.get("changed")})
 
 
 def set_fades(a):
+    if a.get("fade_in") is None and a.get("fade_out") is None:
+        return _blocked("give fade_in and/or fade_out")
     results = []
-    for i in a["item_ids"]:
-        r = _b("set_fades", item_id=i, fade_in=a.get("fade_in") or 0, fade_out=a.get("fade_out") or 0)
-        fades = r.get("fades") or {}
-        results.append(int(fades.get("FadeIn", -1)) == (a.get("fade_in") or 0) and
-                       int(fades.get("FadeOut", -1)) == (a.get("fade_out") or 0))
+    for d in _list(_b("item_details", item_ids=a["item_ids"])):  # the fade you don't mention stays as it is
+        now = d.get("fades") or {}
+        want = [int(now.get(key) or 0) if a.get(arg) is None else int(a[arg]) for key, arg in (("FadeIn", "fade_in"), ("FadeOut", "fade_out"))]
+        fades = _b("set_fades", item_id=d["id"], fade_in=want[0], fade_out=want[1]).get("fades") or {}
+        results.append([int(fades.get(key, -1)) for key in ("FadeIn", "FadeOut")] == want)
     return _op("success" if all(results) else "partial", all(results), {"items_changed": sum(results)})
 
 
@@ -627,6 +658,7 @@ def set_audio(a):
     if not props:
         return _blocked("give volume_db and/or pan")
     ok_count = 0
+    _b("item_details", item_ids=a["item_ids"])  # raises on an unknown id before anything changes
     for i in a["item_ids"]:
         _b("set_item_properties", item_id=i, properties=props)
     for d in _list(_b("item_details", item_ids=a["item_ids"])):
@@ -650,31 +682,35 @@ def normalize_audio(a):
     if a.get("target_loudness") is not None:
         options["targetLoudness"] = a["target_loudness"]
     if not a.get("confirm"):
-        return _preview({"items": len(a["item_ids"]), "options": options}, ["changes clip gain; Ctrl+Z in Resolve undoes it"])
+        return _preview({"items": len(a["item_ids"]), "options": options}, ["changes clip gain", "a backup timeline is made first"])
+    snapshot = _backup_first(a, "before normalize")
     before = {d["id"]: (d.get("properties") or {}).get("AudioVolume") for d in _list(_b("item_details", item_ids=a["item_ids"]))}
     ok = _b("normalize_audio", item_ids=a["item_ids"], options=options).get("ok")
     after = {d["id"]: (d.get("properties") or {}).get("AudioVolume") for d in _list(_b("item_details", item_ids=a["item_ids"]))}
     return _op("success" if ok else "failed", None, {"gain_db": {i: [before.get(i), after.get(i)] for i in after}},
-               ["clip-volume read-back may not reflect normalization gain; listen to confirm"])
+               ["clip-volume read-back may not reflect normalization gain; listen to confirm"], snapshot=snapshot)
 
 
 def set_speed(a):
     if not a.get("confirm"):
         return _preview({"item": a["item_id"], "percentage": a["percentage"]},
-                        ["the clip keeps its timeline length, so it shows more or less of the source"])
+                        ["the clip keeps its timeline length, so it shows more or less of the source",
+                         "a backup timeline is made first"])
+    snapshot = _backup_first(a, "before speed")
     r = _b("set_speed", item_id=a["item_id"], percentage=float(a["percentage"]))
     invalidate()
     got = (r.get("speed") or {}).get("Percentage")
     ok = got is not None and abs(float(got) - float(a["percentage"])) < 0.01
-    return _op("success" if ok else "failed", ok, {"speed": got})
+    return _op("success" if ok else "failed", ok, {"speed": got}, snapshot=snapshot)
 
 
 def copy_grade(a):
     if not a.get("confirm"):
-        return _preview({"from": a["from_id"], "to": a["to_ids"]}, ["replaces the grade on the target clips"])
+        return _preview({"from": a["from_id"], "to": a["to_ids"]}, ["replaces the grade on the target clips", "a backup timeline is made first"])
+    snapshot = _backup_first(a, "before grade")
     ok = _b("copy_grade", from_id=a["from_id"], to_ids=a["to_ids"]).get("ok")
     return _op("success" if ok else "failed", None, {"clips_graded": len(a["to_ids"]) if ok else 0},
-               ["grades can't be read back by script; check the Color page"])
+               ["grades can't be read back by script; check the Color page"], snapshot=snapshot)
 
 
 def add_markers(a):
@@ -706,6 +742,11 @@ def _framing_size():
     return int(float(s["width"])), int(float(s["height"]))
 
 
+def _speed(detail):
+    percent = (detail.get("speed") or {}).get("Percentage")
+    return 100.0 if percent is None else float(percent)  # 0 is a freeze frame
+
+
 def _framing_problem(item, detail, media):
     """Why this clip can't be reframed safely, or None."""
     if not item:
@@ -714,6 +755,10 @@ def _framing_problem(item, detail, media):
         return "it has no video file (title, generator or compound clip)"
     props = detail.get("properties") or {}
     used = [k for k in FRAMING_BLOCKERS if float(props.get(k) or 0)]
+    if detail.get("fusion_comps"):
+        return "it has a Fusion composition, which may already move or zoom it"
+    if _speed(detail) < 0:
+        return "it plays in reverse"
     if used or props.get("ZoomX") != props.get("ZoomY"):
         return f"it already uses {', '.join(used).lower() or 'uneven zoom'}, which this tool can't combine with"
     return None
@@ -734,9 +779,8 @@ def _framing_clips(ids):
 
 def _framing_shot(item, detail, clip, at):
     fps, _, _ = _clock()
-    speed = float((detail.get("speed") or {}).get("Percentage") or 100) / 100
     # Resolve gives source_start in timeline frames, even when the clip's own rate differs.
-    return framing.source_frame(clip["path"], ((item.get("source_start") or 0) + at * item["duration"] * speed) / float(fps))
+    return framing.source_frame(clip["path"], ((item.get("source_start") or 0) + at * item["duration"] * _speed(detail) / 100) / float(fps))
 
 
 def _moment(a):
@@ -828,7 +872,7 @@ def fix_framing(a):
     if not a.get("confirm"):
         return {**_preview(plan, warnings), "_images": images}
 
-    snapshot = snapshot_timeline({"label": "before reframe"}).get("snapshot") if a.get("backup", True) else None
+    snapshot = _backup_first(a, "before reframe")
     done = 0
     for p in plan:
         for view in (p["after"], p["before"]):  # the second round only runs to put a clip back
@@ -955,7 +999,7 @@ def caption_cards(segments, fps, base, timeline, stamp=""):
     for n, s in enumerate(segments, 1):
         start, end = base + seconds_to_frames(s["start"], fps), base + seconds_to_frames(s["end"], fps)
         while end - start > 0:  # a card can be at most 5 s, so longer lines continue on a second card
-            frames = min(end - start, MAX_CARD_FRAMES)
+            frames = min(end - start, CARD_SECONDS * round(float(fps)))
             cards.append({"name": f"{timeline} caption {n:04d}{'' if frames == end - start else '+'}"[:120],
                           "text": s["text"], "record_frame": start, "frames": frames})
             start += frames
@@ -1056,7 +1100,13 @@ def audit_log(a):
             rows = f.readlines()
     except OSError:
         return {"entries": []}
-    return {"entries": [json.loads(x) for x in rows[-(a.get("limit") or 20):]]}
+    entries = []
+    for row in rows:
+        try:
+            entries.append(json.loads(row))
+        except ValueError:  # a line cut short by a crash or a full disk
+            pass
+    return {"entries": entries[-(a.get("limit") or 20):]}
 
 
 def doctor(a=None):
@@ -1098,6 +1148,8 @@ def _preview_step(tool, args):
 
 def batch(a):
     ops = a["operations"]
+    if not all(isinstance(o, dict) and isinstance(o.get("args") or {}, dict) for o in ops):
+        return _blocked("each operation needs a tool name and an args object")
     unknown = [o.get("tool") for o in ops if o.get("tool") not in HANDLERS or o.get("tool") == "batch"]
     if unknown:
         return _blocked(f"unknown or nested tools: {unknown}")
@@ -1133,25 +1185,60 @@ DRY_RUN = {t["name"] for t in TOOLS if "dry_run" in t["inputSchema"]["properties
 
 
 def run(name, args):
-    expected = None
-    if name not in READ_ONLY and args.get("confirm"):
-        expected = _b("get_state").get("timeline")  # catch Resolve switching timelines under us mid-edit
+    """Every tool goes through here. An edit is tied to one timeline from its first call to its last."""
+    global _target, _backup
+    args = dict(args)
+    if "confirm" in args:
+        args["confirm"] = args["confirm"] is True  # the text "false" is not a yes
+    if name in READ_ONLY:
+        return HANDLERS[name](args)
+    if _target or name == "export_srt" or (name in DRY_RUN and args.get("dry_run")):  # inside a batch, or no timeline needed
+        return _run_step(name, args)
+    invalidate()  # the user may have edited or switched timeline since the last read
+    state, _backup = _state(), None
+    here = f"{state.get('project')} / {state.get('timeline')}"
+    key = json.dumps([name, {k: v for k, v in args.items() if k != "confirm"}], sort_keys=True, default=str)
+    if args.get("confirm"):
+        planned = _previewed.pop(key, here)
+        if planned != here:
+            return _blocked(f"this was previewed on {planned}, but {here} is open now; preview it again")
+    elif name in CONFIRMED:
+        if len(_previewed) > 200:
+            _previewed.clear()
+        _previewed[key] = here
+    _target = {"project": state["project"], "timeline": state["timeline"]} if state.get("project") and state.get("timeline") else None
+    try:
+        result = _run_step(name, args)
+        if args.get("confirm") and _target:
+            now = _b_here()  # Resolve can switch timelines a moment after an edit
+            if now != _target["timeline"]:
+                _b("set_current_timeline", name=_target["timeline"])
+                result.setdefault("_operation", {}).setdefault("warnings", []).append(
+                    f"Resolve had switched to {now}; switched back to {_target['timeline']}")
+        return result
+    except Exception as exc:
+        if _backup:  # whatever went wrong, say where the untouched copy is
+            exc.args = (f"{exc}. Backup timeline: {_backup}",)
+        raise
+    finally:
+        _target = None
+
+
+def _b_here():
+    return M.call_bridge("get_state", {}).get("result", {}).get("timeline")
+
+
+def _run_step(name, args):
     try:
         result = HANDLERS[name](args)
     except Exception:
         invalidate()  # the edit may have partly happened
         previewing = args.get("dry_run") if name in DRY_RUN else False
-        if name not in READ_ONLY and not previewing and (args.get("confirm") or name not in CONFIRMED):
+        if not previewing and (args.get("confirm") or name not in CONFIRMED):
             log_audit("edit__" + name, args, "failed")
         raise
-    if expected and isinstance(result, dict):
-        now = _b("get_state").get("timeline")
-        if now != expected:
-            _b("set_current_timeline", name=expected)
-            result.setdefault("_operation", {}).setdefault("warnings", []).append(
-                f"Resolve had switched to {now}; switched back to {expected}")
     status = result.get("_operation", {}).get("status") if isinstance(result, dict) else None
-    if name not in READ_ONLY and status not in (None, "preview", "planned", "blocked"):
+    if status not in (None, "preview", "planned", "blocked"):
         invalidate()
         log_audit("edit__" + name, args, status)
     return result

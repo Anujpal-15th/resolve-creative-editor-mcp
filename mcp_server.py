@@ -59,7 +59,7 @@ TOOLS = [
       {"track_type": {"type": "string", "enum": ["audio", "video"]}}),
     T("duplicate_timeline", "Duplicate the current timeline under a new name.", {"name": S}, ["name"]),
     T("set_grade", "Primary colour grade (ASC CDL on a node, default 1) for timeline items. slope/offset/power are "
-      "'r g b' strings, e.g. slope '1.05 1.0 0.95' warms; saturation e.g. 1.15. No values = reset to neutral.",
+      "'r g b' strings, e.g. slope '1.05 1.0 0.95' warms; saturation e.g. 1.15. Sets all of them: any value you leave out goes back to neutral.",
       {"item_ids": STRS, "slope": S, "offset": S, "power": S, "saturation": {"type": "number"}, "node": I}, ["item_ids"]),
     T("probe_color", "Report which colour-page calls Resolve exposes for a timeline item (changes nothing).",
       {"item_id": S}, ["item_id"]),
@@ -223,16 +223,18 @@ def _retry_locked(action, *paths):
             time.sleep(0.05)
 
 
-def call_bridge(op, args, timeout=120, ack_timeout=15):  # Resolve can stall a few seconds (e.g. LUT rescans)
+def call_bridge(op, args, timeout=120, ack_timeout=15, target=None):  # Resolve can stall a few seconds (e.g. LUT rescans)
+    """target {project, timeline}: the bridge makes sure that timeline is current before it runs op, or refuses."""
     with _bridge_lock(timeout):  # not ack_timeout: the holder may be running a slow but healthy operation
-        return _exchange(op, args, timeout, ack_timeout)
+        return _exchange(op, args, timeout, ack_timeout, target)
 
 
-def _exchange(op, args, timeout, ack_timeout):
+def _exchange(op, args, timeout, ack_timeout, target=None):
     req_path = os.path.join(DIR, "request.lua")
     rid = uuid.uuid4().hex
     ensure_token_png()
-    body = lua_long_string(json.dumps({"id": rid, "op": op, "args": args}, ensure_ascii=False))
+    body = lua_long_string(json.dumps({"id": rid, "op": op, "args": args, **({"target": target} if target else {})},
+                                      ensure_ascii=False, allow_nan=False))
     # 21.1 and older load this with loadfile and use the returned string; 21.2+ runs it with
     # fusion:RunScript, which cannot return values, so it also hands the JSON over with fusion:SetData.
     with open(req_path + ".tmp", "w", encoding="utf-8") as f:
