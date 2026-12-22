@@ -35,7 +35,8 @@ Found by an adversarial review, each reproduced on a misbehaving fake Resolve fi
   Clean-up removes clips from calls that failed late, and says so if anything is left. Errors name the backup timeline.
 - The bridge skips a request whose caller has already given up, so "not running" really means nothing was done.
 - `set_fades` keeps the fade you don't mention. `copy_grade`, `set_speed` and `normalize_audio` make a backup first.
-- A move can't target a track that doesn't exist yet, and every tool checks its arguments against its schema first.
+- A move can't target a track that doesn't exist yet, and every tool checks its arguments against its schema first:
+  misspelled options, negative fades or speeds and text for numbers are refused instead of ignored.
 - Only a real `true` confirms. One unknown id stops an edit before it changes anything.
 - Also: moves before the timeline start or onto a linked clip's track, missing sound in a placement, drop-frame Text+
   positions, track locks that were already on, captions at 24 and 60 fps, frozen clips in framing, torn audit lines,

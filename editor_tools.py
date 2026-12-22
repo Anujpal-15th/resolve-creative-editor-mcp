@@ -26,9 +26,10 @@ S, I, B, N = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}, {"typ
 IDS = {"type": "array", "items": S}
 WHEN = {"type": ["integer", "string"], "description": "Absolute timeline frame or timecode like 01:00:12:05"}
 TRACK = {"type": "integer", "minimum": 1}
+I0, N0 = {"type": "integer", "minimum": 0}, {"type": "number", "minimum": 0}
 POINT = {"type": "array", "items": N}
 CONFIRM = {"type": "boolean", "description": "Omit for a preview. Set true only after the user approves."}
-SEGMENTS = {"type": "array", "items": {"type": "object", "properties": {"start": N, "end": N, "text": S},
+SEGMENTS = {"type": "array", "items": {"type": "object", "properties": {"start": N0, "end": N0, "text": S},
                                        "required": ["start", "end", "text"]},
             "description": "Caption lines in seconds. Omit to transcribe `path` instead."}
 AUDIT = os.path.join(M.DIR, "audit.jsonl")
@@ -67,11 +68,11 @@ TOOLS = [
     T("set_enabled", "Disable or enable clips: a reversible alternative to deleting them.",
       {"item_ids": IDS, "enabled": B}, ["item_ids", "enabled"]),
     T("set_fades", "Set video or audio fade-in/out lengths in frames on clips, with read-back.",
-      {"item_ids": IDS, "fade_in": I, "fade_out": I}, ["item_ids"]),
+      {"item_ids": IDS, "fade_in": I0, "fade_out": I0}, ["item_ids"]),
     T("add_transition", "Add a native transition at the start or end of a clip (Resolve 21.1+). Needs spare source "
       "frames on both sides of the cut.",
       {"item_id": S, "type": S, "position": {"type": "string", "enum": ["start", "end"]},
-       "alignment": {"type": "string", "enum": ["left", "center", "right"]}, "duration": I,
+       "alignment": {"type": "string", "enum": ["left", "center", "right"]}, "duration": I0,
        "category": {"type": "string", "enum": ["simple", "fusion", "ofx", "audio"]}}, ["item_id"]),
     T("set_audio", "Set clip volume (dB) and/or pan (-100..100) on audio items, with read-back.",
       {"item_ids": IDS, "volume_db": N, "pan": N}, ["item_ids"]),
@@ -80,12 +81,12 @@ TOOLS = [
        "independent": {"type": "boolean", "description": "Level each clip separately instead of keeping balance"},
        "confirm": CONFIRM}, ["item_ids"]),
     T("set_speed", "Change clip speed (percentage, 0 = freeze). Doesn't ripple the timeline.",
-      {"item_id": S, "percentage": N, "confirm": CONFIRM}, ["item_id", "percentage"]),
+      {"item_id": S, "percentage": N0, "confirm": CONFIRM}, ["item_id", "percentage"]),
     T("copy_grade", "Copy one clip's grade onto other clips.", {"from_id": S, "to_ids": IDS, "confirm": CONFIRM},
       ["from_id", "to_ids"]),
     T("add_markers", "Add several timeline markers at once.",
       {"markers": {"type": "array", "items": {"type": "object", "properties": {
-          "at": WHEN, "name": S, "note": S, "color": S, "duration": I}, "required": ["at"]}}}, ["markers"]),
+          "at": WHEN, "name": S, "note": S, "color": S, "duration": I0}, "required": ["at"]}}}, ["markers"]),
     T("add_audio_markers", "Mark silences or musical onsets found in a file. dry_run only lists them. Measurements, "
       "not edit decisions. timeline_offset_frames is where the file starts relative to the timeline start.",
       {"path": S, "kind": {"type": "string", "enum": ["silence", "beats"]}, "timeline_offset_frames": I,
@@ -889,9 +890,11 @@ def _framing_shot(item, detail, clip, at):
     # Resolve gives source_start in timeline frames, even when the clip's own rate differs. Aim half a frame early:
     # FFmpeg returns the first frame at or after the time, so an exact time rounds to the next one, or past the end.
     try:
-        own = float(parse_fps(clip.get("fps"))) or float(fps)
-    except ValueError:  # stills report no rate
-        own = float(fps)
+        own = float(parse_fps(clip.get("fps")))
+    except ValueError:
+        own = 0
+    if not own or "still" in (clip.get("type") or "").lower():  # a photo: one frame, no rate
+        return framing.source_frame(clip["path"], 0)
     seconds = ((item.get("source_start") or 0) + at * item["duration"] * _speed(detail) / 100) / float(fps)
     return framing.source_frame(clip["path"], max(0.0, math.floor(seconds * own + 1e-6) - 0.5) / own)
 
@@ -1608,9 +1611,16 @@ def batch(a):
     unknown = [o.get("tool") for o in ops if o.get("tool") not in HANDLERS or o.get("tool") == "batch"]
     if unknown:
         return _blocked(f"unknown or nested tools: {unknown}")
-    wrong = [f"{o['tool']}: {why}" for o in ops for why in [_wrong(SCHEMAS[o["tool"]], o.get("args") or {})] if why]
+    wrong, checked = [], []
+    for o in ops:  # all of them before the first one runs
+        try:
+            checked.append({"tool": o["tool"], "args": _clean(SCHEMAS[o["tool"]], {k: v for k, v in (o.get("args") or {}).items()
+                                                                              if k not in ("confirm", "backup")})})
+        except ValueError as exc:
+            wrong.append(f"{o['tool']}: {exc}")
     if wrong:
         return _blocked("; ".join(wrong))
+    ops = checked
     if not a.get("confirm"):
         return _preview([{"tool": o["tool"], "preview": _preview_step(o["tool"], o.get("args") or {})} for o in ops])
     snapshot = snapshot_timeline({"label": "before batch"}).get("snapshot")
@@ -1647,28 +1657,33 @@ SCHEMAS = {t["name"]: t["inputSchema"] for t in TOOLS}
 KINDS = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
 
 
-def _wrong(schema, value, where=""):
-    """The first way value doesn't fit a tool's schema, or None. Checked for every call: text like "2" for a track
-    compares unequal in Python but is a number again in Lua, so it would get past the checks for overwriting."""
+def _clean(schema, value, where=""):
+    """value as a tool's schema means it: whole decimals become integers and nulls count as left out. Raises ValueError for
+    anything else that doesn't fit, unknown names included: a misspelled option must not turn into a different edit.
+    Text like "2" for a track compares unequal in Python but is a number again in Lua, so it would get past the checks."""
     kinds = schema.get("type", "object")
     kinds = kinds if isinstance(kinds, list) else [kinds]
+    if "integer" in kinds and isinstance(value, float) and value.is_integer():
+        value = int(value)
     fits = any(isinstance(value, KINDS[k]) and (k == "boolean" or not isinstance(value, bool)) for k in kinds)
     if not fits or (isinstance(value, float) and not math.isfinite(value)):
-        return f"{where or 'arguments'} must be {' or '.join(kinds)}, not {value!r:.60}"
+        raise ValueError(f"{where or 'arguments'} must be {' or '.join(kinds)}, not {value!r:.60}")
     if "enum" in schema and value not in schema["enum"]:
-        return f"{where} must be one of {', '.join(map(str, schema['enum']))}"
+        raise ValueError(f"{where} must be one of {', '.join(map(str, schema['enum']))}")
     if "minimum" in schema and value < schema["minimum"]:
-        return f"{where} must be at least {schema['minimum']}"
-    if isinstance(value, list):
-        return next(filter(None, (_wrong(schema["items"], v, f"{where}[{i}]") for i, v in enumerate(value))), None) if "items" in schema else None
-    if isinstance(value, dict):
-        lacking = [k for k in schema.get("required", []) if value.get(k) is None]
+        raise ValueError(f"{where} must be at least {schema['minimum']}")
+    if isinstance(value, list) and "items" in schema:
+        return [_clean(schema["items"], v, f"{where}[{i}]") for i, v in enumerate(value)]
+    if isinstance(value, dict) and "properties" in schema:
+        value, props, inside = {k: v for k, v in value.items() if v is not None}, schema["properties"], f"{where}: " if where else ""
+        lacking = [k for k in schema.get("required", []) if k not in value]
         if lacking:
-            return f"{where + ': ' if where else ''}{', '.join(lacking)} missing"
-        props = schema.get("properties", {})
-        return next(filter(None, (_wrong(props[k], v, f"{where}.{k}" if where else k) for k, v in value.items()
-                                  if k in props and v is not None and k not in ("confirm", "dry_run"))), None)
-    return None
+            raise ValueError(f"{inside}{', '.join(lacking)} missing")
+        unknown = [str(k) for k in value if k not in props]
+        if unknown:
+            raise ValueError(f"{inside}unknown argument {', '.join(unknown)}; it takes {', '.join(props) or 'none'}")
+        return {k: v if k == "dry_run" else _clean(props[k], v, f"{where}.{k}" if where else k) for k, v in value.items()}
+    return value
 
 
 def run(name, args):
@@ -1677,9 +1692,12 @@ def run(name, args):
     args = dict(args)
     if "confirm" in args:
         args["confirm"] = args["confirm"] is True  # the text "false" is not a yes
-    wrong = _wrong(SCHEMAS[name], args)
-    if wrong:
-        return _blocked(wrong)
+    # confirm=true is harmless anywhere; false for a tool without previews is refused, or it would edit at once. backup is batch's own.
+    passed = {k: args.pop(k) for k in ("confirm", "backup") if k in args and (k == "backup" or args[k])}
+    try:
+        args = {**_clean(SCHEMAS[name], args), **passed}
+    except ValueError as exc:
+        return _blocked(str(exc))
     if name in READ_ONLY:
         return HANDLERS[name](args)
     if _target or name == "export_srt" or (name in DRY_RUN - CONFIRMED and args.get("dry_run")):  # inside a batch, or no timeline needed

@@ -205,6 +205,13 @@ class Tools(unittest.TestCase):
             E._framing_shot({"source_start": 90, "duration": 60}, {"speed": {"Percentage": 100}}, clip, 0.5)
         self.assertAlmostEqual(frame.call_args[0][1], (4 * 15 - 0.5) / 15)
 
+    def test_a_photo_is_read_from_its_only_frame(self):
+        self.use_clock()
+        for photo in ({"path": "x", "fps": ""}, {"path": "x", "fps": 30, "type": "Still"}):
+            with mock.patch.object(F, "source_frame", return_value=("f", HD)) as frame:
+                E._framing_shot({"source_start": 0, "duration": 60}, {"speed": {"Percentage": 100}}, photo, 0.5)
+            self.assertEqual(frame.call_args[0][1], 0)
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
     def test_each_frame_of_a_clip_can_be_pictured_even_the_last(self):
         path = os.path.join(FOLDER, "count.mkv")  # frame n is grey level 2n

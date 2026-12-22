@@ -208,6 +208,37 @@ function Timeline:DeleteClips(l) k = k + 1; if k == 2 then return false end; ret
         self.assertIn("track_index", r["reason"])
         self.assertEqual(self.layout(), [("a1", 0, 60), ("v1", 0, 60)])
 
+    def test_misspelled_or_impossible_arguments_change_nothing(self):
+        self.start()
+        i = self.place()["id"]
+        before = self.layout()
+        for tool, args, why in (
+                ("move_item", {"item_id": i, "record": START + 90, "track": 2, "confirm": True}, "track"),  # was moved, but not to V2
+                ("set_enabled", {"item_ids": [i], "enabled": False, "dry_run": True}, "dry_run"),  # would have happened at once
+                ("set_enabled", {"item_ids": [i], "enabled": False, "confirm": False}, "confirm"),
+                ("grade", {"fixes": [{"item_id": i, "exposre": 1}], "confirm": True}, "exposre"),
+                ("set_fades", {"item_ids": [i], "fade_in": -5}, "at least 0"),
+                ("set_speed", {"item_id": i, "percentage": -500, "confirm": True}, "at least 0"),
+                ("add_captions", {"segments": [{"start": -9, "end": 1, "text": "x"}], "confirm": True}, "at least 0")):
+            with self.subTest(tool=tool, why=why):
+                self.assertIn(why, self.edit(tool, "blocked", **args)["reason"])
+                self.assertIn(why, self.edit("batch", "blocked", operations=[{"tool": tool, "args": {
+                    k: v for k, v in args.items() if k != "confirm"}}], confirm=True)["reason"]) if why != "confirm" else None
+        self.assertEqual(self.layout(), before)
+        self.assertTrue(all(x["enabled"] for x in E._list(E._b("item_details", item_ids=[i]))))
+
+    def test_whole_decimals_and_nulls_are_understood(self):
+        self.start()
+        i = self.place()["id"]
+        self.edit("move_item", item_id=i, record=float(START + 90), track_index=1.0, include_linked=None, confirm=True)
+        self.assertEqual(self.layout(), [("a1", 90, 60), ("v1", 90, 60)])
+        new = next(x["id"] for x in E._items() if x["track_type"] == "video")
+        self.edit("batch", operations=[{"tool": "move_item", "args": {"item_id": new, "record": float(START), "track_index": None}}], confirm=True)
+        self.assertEqual(self.layout(), [("a1", 0, 60), ("v1", 0, 60)])
+        with mock.patch.object(M, "run_media_tool", return_value={"silence_intervals": []}) as media:
+            E.run("add_audio_markers", {"path": "x", "kind": "silence", "noise_db": None, "dry_run": True})
+        self.assertNotIn(None, media.call_args[0][1].values())
+
     def test_impossible_destinations_are_refused(self):
         self.start()
         i = self.place()["id"]
