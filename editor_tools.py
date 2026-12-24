@@ -141,7 +141,7 @@ TOOLS = [
        "lut": {"type": "string", "description": "instead of look: a name made by make_lut"}, "at": N, "confirm": CONFIRM}, ["item_ids"]),
     T("make_lut", "Write .cube files into Resolve's LUT folder without touching the timeline: one look, `all` of them, or one learned "
       "from up to 12 reference pictures or videos on this computer that the user may use. Learning reads tones, tint and colour strength; "
-      "it can't copy a grade exactly. For Rec.709 pictures: log footage needs a Color Space Transform before it.",
+      "it can't copy a grade exactly. For Rec.709 pictures: log and HDR footage needs a Color Space Transform before it.",
       {"look": {"type": "string", "enum": [*luts.LOOKS, "all"]}, "pictures": {"type": "array", "items": S, "description": "file paths"},
        "strength": {"type": "number", "description": "0-1, default 1"}, "name": S}),
     T("add_effect", "Movement and effects on one clip through Fusion: push_in, pull_out, pan_left, pan_right, punch_in, shake, vignette, "
@@ -150,7 +150,7 @@ TOOLS = [
           "type": {"type": "string", "enum": list(effects.FX_NAMES)}, "amount": {"type": "number", "description": "0-1, default 0.5"},
           "at": {"type": "integer", "description": "punch_in: frame within the clip"}}, "required": ["type"]}},
        "focus": dict(POINT, description="[x, y] a zoom goes towards, 0-1"), "confirm": CONFIRM}, ["item_id", "effects"]),
-    T("remove_look", "Undo edit__grade or edit__film_look (what=grade: one step back, to the earlier colour version) or edit__add_effect. Refuses grades and "
+    T("remove_look", "Undo edit__film_look or edit__grade (what=grade: takes off the look if there is one, otherwise the grade) or edit__add_effect. Refuses grades and "
       "compositions it didn't make, or where anything was added since; changed settings inside an effect are lost with it.",
       {"item_ids": IDS, "what": {"type": "string", "enum": ["grade", "effect"]}, "confirm": CONFIRM}, ["item_ids", "what"]),
     T("rough_cut", "Make a NEW timeline from one media-pool clip without its silences, split at scene changes, or from ranges you give. "
@@ -1022,7 +1022,7 @@ def fix_framing(a):
 
 # ---------- colour ----------
 CDL_TOOLS = {"Primary Balance", "Saturation, Hue & Lum Mix"}  # what Resolve lists on a node that only has a CDL
-CAME_FROM = " from "  # a version made here is named "RCE <time> from <the version that was active>"
+CAME_FROM = " from "  # a version made here is named "RCE <time> from <the version that was active>", or "RCE <time> look from ..."
 LUT_FOLDER = "Creative Editor"  # inside Resolve's LUT folder, so the looks also show up in its LUT browser
 OURS = "RCE "  # grade versions and Fusion compositions made here start with this
 
@@ -1070,17 +1070,39 @@ def _graded(info):
         return "it uses a remote colour version, which other clips may share"
     if not info.get("known") or not info.get("nodes"):
         return "its grade can't be read, so it might already have one"
-    # A grade made here may be redone, unless something was added to it since.
-    mine = CDL_TOOLS if (info.get("version") or "").startswith(OURS) else set()
-    if mine and len(info["nodes"]) == 1 and _our_lut(info):
+    added = _added(info)  # a grade made here may be redone, unless something was added to it since
+    if added:
+        return f"it already has a grade of its own ({added}); adjust it on the Color page, or make a new version there and reset its grade"
+    if _has_look(info):
         return "it has a look from edit__film_look on top; take that off with edit__remove_look, then grade, then add the look again"
-    if len(info["nodes"]) > 1 or any(n.get("lut") or set(_list(n.get("tools"))) - mine for n in info["nodes"]):
-        return "it already has a grade of its own; adjust it on the Color page, or make a new version there first"
     return None
 
 
-def _our_lut(info):
-    return any((n.get("lut") or "").replace("\\", "/").startswith(LUT_FOLDER + "/") for n in info["nodes"])
+def _added(info):
+    """What is on a clip's grade besides what was made here, in words, or ''. Changed wheels look the same as a grade made here."""
+    if len(info["nodes"]) > 1:
+        return f"{len(info['nodes'])} nodes"
+    for node in info["nodes"]:
+        lut, tools = node.get("lut"), set(_list(node.get("tools")))
+        if lut:
+            if not _has_look(info):
+                return f"LUT {lut}"
+            tools = {t for t in tools if not t.startswith("LUT")}  # Resolve lists the LUT there too
+        if (info.get("version") or "").startswith(OURS):
+            tools -= CDL_TOOLS
+        if tools:
+            return ", ".join(sorted(tools))
+    return ""
+
+
+def _is_look(version):
+    return version.startswith(OURS) and version.split(CAME_FROM)[0].endswith(" look")
+
+
+def _has_look(info):
+    """A LUT of ours in a version made by film_look. The same LUT put on by hand is the user's."""
+    return _is_look(info.get("version") or "") and any(
+        (n.get("lut") or "").replace("\\", "/").startswith(LUT_FOLDER + "/") for n in info["nodes"])
 
 
 def _came_from(version):
@@ -1114,22 +1136,22 @@ def _number(d, key, low, high, default):
     return float(v)
 
 
-def _real_frames(shots):
-    """What Resolve itself shows at [(label, timeline frame)], and back to where the playhead was."""
-    images, was = [], None
+def _with_real_frames(result, shots):
+    """Adds what Resolve itself shows at [(label, timeline frame)] to a result, and goes back to where the playhead was."""
+    result["_images"], was = [], None
     try:
         was = _state().get("current_timecode")
         for label, frame in shots:
             path = _b("export_frame", timecode=_tc(frame))["path"]
-            images.append({"label": label, "data": framing.shrink(path)})
+            result["_images"].append({"label": label, "data": framing.shrink(path)})
     except Exception as exc:  # pictures are a bonus; the edit itself is done
-        images.append({"label": f"no picture from Resolve: {exc}", "data": None})
+        result["_operation"]["warnings"].append(f"the result could not be checked by eye, no picture from Resolve: {exc}")
     try:
         if was:
             _b("goto_timecode", timecode=was)
     except Exception:  # only the playhead
         pass
-    return [i for i in images if i["data"]]
+    return result
 
 
 def grade(a):
@@ -1203,10 +1225,10 @@ def grade(a):
         now = {}
         trouble.append(f"the result could not be read back: {exc}")
     ok = done == len(plan) and not trouble and all(now[i].get("version") == versions[i] and any(n.get("tools") for n in now[i]["nodes"]) for i in ids)
-    return {**_op("success" if ok else "partial" if done else "failed", None if ok else False, {"clips_graded": done},
-                  trouble + ["look at the pictures: Resolve reports that a grade is there, but not its values"], snapshot=snapshot,
-                  plan=shown),
-            "_images": _real_frames([(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:min(4, done)]])}
+    return _with_real_frames(
+        _op("success" if ok else "partial" if done else "failed", None if ok else False, {"clips_graded": done},
+            trouble + ["look at the pictures: Resolve reports that a grade is there, but not its values"], snapshot=snapshot, plan=shown),
+        [(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:min(4, done)]])
 
 
 # ---------- looks ----------
@@ -1220,11 +1242,17 @@ def _lut_home():
     raise ValueError("Resolve's LUT folder was not found; set RESOLVE_LUT_DIR to it")
 
 
+def _lut_name(name):
+    """The name a LUT is saved and found under: one line, without what Windows forbids in a file name."""
+    name = re.sub(r"\.cube$", "", " ".join(name.split()), flags=re.I)
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name)[:60].strip(" .") or "look"
+
+
 def _save_lut(name, text):
     """Name for Resolve and full path. A file with other contents may be in use somewhere, so it is never replaced."""
     folder = os.path.join(_lut_home(), LUT_FOLDER)
     os.makedirs(folder, exist_ok=True)
-    name, n = re.sub(r"[^\w -]", "", name).strip()[:60] or "look", 1
+    n = 1
     while True:
         file = f"{name}{f' v{n}' if n > 1 else ''}.cube"
         path = os.path.join(folder, file)
@@ -1272,9 +1300,10 @@ def make_lut(a):
         made = {a.get("name") or _look_name(look, strength): luts.LOOKS[look]}
     out = []
     for name, numbers in made.items():
-        lut, path = _save_lut(name, luts.cube(numbers, strength, title=name.replace('"', "")))
+        name = _lut_name(name)
+        lut, path = _save_lut(name, luts.cube(numbers, strength, title=name))
         out.append({"lut": lut, "file": path, "look": numbers})
-    warnings = ["for corrected Rec.709 pictures; convert log footage first"]
+    warnings = ["for corrected Rec.709 pictures; convert log and HDR footage first"]
     try:
         _b("refresh_luts")
     except (ConnectionError, OSError, RuntimeError):
@@ -1294,7 +1323,7 @@ def film_look(a):
     else:
         if a.get("strength") is not None:
             return _blocked("a LUT's strength is set when it is made; make a gentler one with edit__make_lut")
-        name = re.sub(r"\.cube$", "", os.path.basename(a["lut"].replace("\\", "/")))
+        name = _lut_name(a["lut"].replace("\\", "/").rsplit(LUT_FOLDER + "/", 1)[-1])
         try:
             with open(os.path.join(_lut_home(), LUT_FOLDER, name + ".cube"), encoding="utf-8") as f:
                 text = f.read()
@@ -1311,13 +1340,13 @@ def film_look(a):
             f.write(text)
         for i, item, detail, clip, _ in _framing_clips(ids):
             label, g = (item or {}).get("name") or i, now.get(i, {})
-            ours = (g.get("version") or "").startswith(OURS) and _our_lut(g)
-            why = _no_picture(item, detail, clip) or (None if ours and len(g["nodes"]) == 1 else _graded(g))
+            replaces = bool(g) and _has_look(g) and not _added(g)
+            why = _no_picture(item, detail, clip) or (None if replaces else _graded(g))
             if why:
                 return _blocked(f"{label}: {why}")
-            version = g.get("version") or "Version 1"
+            back = _came_from(g["version"]) if replaces else g.get("version") or "Version 1"
             plan.append({"id": i, "name": label, "at": _tc(item["start"]), "middle": item["start"] + int(at * item["duration"]),
-                         "over_a_grade": version.startswith(OURS), "back": _came_from(version) if ours else version})
+                         "over_a_grade": back.startswith(OURS), "replaces_look": replaces, "back": back})
             if a.get("confirm") or len(images) == 4:
                 continue
             try:
@@ -1329,16 +1358,18 @@ def film_look(a):
                     os.remove(path)
             except (RuntimeError, ValueError, OSError) as exc:
                 return _blocked(f"{label}: {exc}")
-    shown = [{k: p[k] for k in ("id", "name", "at", "over_a_grade")} for p in plan]
+    shown = [{k: p[k] for k in ("id", "name", "at", "over_a_grade", "replaces_look")} for p in plan]
     if not a.get("confirm"):
         return {**_preview({"look": name, "clips": shown}, [
             "the pictures start from the source file, without the grade under the look",
-            "log footage must be converted to Rec.709 first",
-            "goes into a new colour version; edit__remove_look goes back one step",
+            "log and HDR footage must be converted to Rec.709 first",
+            "goes into a new colour version; edit__remove_look goes back to the one from before the look",
+            *(["it replaces the look some clips already have, and edit__remove_look then goes back to before both"]
+              if any(p["replaces_look"] for p in plan) else []),
             "move and trim keep only the active version, so do those first if you may want to undo"]), "_images": images}
     lut, _ = _save_lut(name, text)
     _b("refresh_luts")
-    snapshot, stamp, versions, trouble = _backup_first(a, "before look"), OURS + _unique("%H%M%S"), {}, []
+    snapshot, stamp, versions, trouble = _backup_first(a, "before look"), OURS + _unique("%H%M%S") + " look", {}, []
     for p in plan:
         try:
             _b("apply_lut", item_id=p["id"], version=stamp + CAME_FROM + p["back"], path=lut)
@@ -1351,11 +1382,12 @@ def film_look(a):
     except Exception as exc:
         after = {}
         trouble.append(f"the result could not be read back: {exc}")
-    good = [i for i, v in versions.items() if i in after and after[i].get("version") == v and _our_lut(after[i])]
+    good = [i for i, v in versions.items() if i in after and after[i].get("version") == v and _has_look(after[i])]
     ok = len(good) == len(plan) and not trouble
-    return {**_op("success" if ok else "partial" if versions else "failed", ok, {"clips_with_look": len(good)}, trouble,
-                  snapshot=snapshot, lut=lut, plan=shown),
-            "_images": _real_frames([(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:4] if p["id"] in versions])}
+    return _with_real_frames(
+        _op("success" if ok else "partial" if versions else "failed", ok, {"clips_with_look": len(good)}, trouble,
+            snapshot=snapshot, lut=lut, plan=shown),
+        [(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:4] if p["id"] in versions])
 
 
 # ---------- Fusion effects ----------
@@ -1406,8 +1438,9 @@ def add_effect(a):
     moving = any("Size" in n.get("keys", {}) or "Size" in n.get("inputs", {}) for n in nodes)
     ok = len(comps) == 1 and comps[0]["name"].startswith(OURS) and (not moving or all(
         s is not None and abs(s - view(f)[0]) < 0.01 for s, f in zip(comps[0].get("size") or [None] * 3, moments)))
-    return {**_op("success" if ok else "partial", ok, {"effects_added": len(a["effects"])}, [], snapshot=snapshot, item_id=i),
-            "_images": _real_frames([(f"{name}, frame {f}, in Resolve now", item["start"] + f) for f in moments])}
+    return _with_real_frames(
+        _op("success" if ok else "partial", ok, {"effects_added": len(a["effects"])}, [], snapshot=snapshot, item_id=i),
+        [(f"{name}, frame {f}, in Resolve now", item["start"] + f) for f in moments])
 
 
 def remove_look(a):
@@ -1421,7 +1454,10 @@ def remove_look(a):
             back = _came_from(g.get("version") or "")
             if back == (g.get("version") or "") or back not in _list(g.get("versions")):
                 return _blocked(f"{items.get(g['id'])}: its grade was not made by edit__grade or edit__film_look")
-            todo.append({"id": g["id"], "name": items.get(g["id"]), "back_to_version": back})
+            if _added(g):
+                return _blocked(f"{items.get(g['id'])}: {_added(g)} was added on the Color page since, and going back would hide it; "
+                                f"to go back anyway, load {back!r} there (right-click the clip > Local Versions)")
+            todo.append({"id": g["id"], "name": items.get(g["id"]), "removes": "look" if _is_look(g["version"]) else "grade", "back_to_version": back})
     else:
         for f in _list(_b("fx_info", item_ids=ids)):
             comps = _list(f.get("comps"))
@@ -1429,7 +1465,9 @@ def remove_look(a):
                 return _blocked(f"{items.get(f['id'])}: it has no effect made by edit__add_effect")
             todo.append({"id": f["id"], "name": items.get(f["id"]), "removes": comps[0]["name"].split(" [")[0]})
     if not a.get("confirm"):
-        return _preview(todo, ["a backup timeline is made first"])
+        return _preview(todo, ["a backup timeline is made first", *(
+            ["wheel changes made by hand since then can't be told apart: they stay in the present colour version, not in the one it goes back to"]
+            if what == "grade" else [])])
     snapshot, done, trouble = _backup_first(a, "before remove"), 0, []
     for t in todo:
         try:
@@ -1870,7 +1908,7 @@ def run(name, args):
         return _blocked(str(exc))
     if name in READ_ONLY:
         return HANDLERS[name](args)
-    if _target or name == "export_srt" or (name in DRY_RUN - CONFIRMED and args.get("dry_run")):  # inside a batch, or no timeline needed
+    if _target or name in ("export_srt", "make_lut") or (name in DRY_RUN - CONFIRMED and args.get("dry_run")):  # inside a batch, or no timeline needed
         return _run_step(name, args)
     invalidate()  # the user may have edited or switched timeline since the last read
     if name in ("place_clips", "move_item", "trim_item"):

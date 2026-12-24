@@ -1,9 +1,23 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Fixes to the film looks after review (2026-12-24)
+
+- `edit__make_lut` can learn from normal JPEG photos. FFmpeg gave no picture for them, and the old test used a photo too small to
+  show it. Previews of photos on the timeline had the same fault.
+- An even number of reference pictures no longer pulls the learned look towards red and yellow.
+- `edit__remove_look` refuses when nodes, curves or a LUT were added by hand since, instead of hiding them. A look put on by hand
+  over `edit__grade` counts as the user's: versions made by `edit__film_look` now have "look" in their name.
+- `edit__remove_look` says for each clip whether it takes off a look or a grade, and `edit__film_look` says when it replaces a look.
+- LUTs are found again under the name they were given ("Mum's kitchen", "v1.5 warm", Hindi names), and `edit__make_lut` writes its
+  files while Resolve is closed.
+- If Resolve gives no picture after a grade, look or effect, the result says why.
+- The guide is corrected: HDR phone video needs converting, converted clips are refused by the tools, *Key Output Gain* fades
+  corrections too, and two sources are described as they are.
+
 ## Film looks and LUTs (2026-12-24)
 
 - `edit__film_look` puts one of twelve original film-style looks on clips, on top of `edit__grade`: preview, backup, new colour
-  version, read-back and Resolve's own frames. `edit__remove_look` goes back one step. Clips the user graded are refused.
+  version, read-back and Resolve's own frames. `edit__remove_look` takes the look off. Clips the user graded are refused.
 - `edit__make_lut` writes looks as 33-point `.cube` files into a *Creative Editor* folder in Resolve's LUT list, or learns a gentle
   look from the user's own pictures and videos. It never replaces a file with other contents.
 - `luts.py` holds the colour maths, in plain Python. [COLOR_GRADING.md](COLOR_GRADING.md) explains grading, colour theory, the looks,

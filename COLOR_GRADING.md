@@ -7,8 +7,10 @@ project can make as `.cube` LUTs.
 
 Everything happens on the **Color** page. Work in this order on every clip. Each step makes the next one easier.
 
-1. **Convert log footage first.** Flat, grey-looking footage (S-Log, V-Log, C-Log) needs a *Color Space Transform* to
-   Rec.709 on its first node. Phone video is normally Rec.709 already, so skip this.
+1. **Convert log and HDR footage first.** Flat, grey-looking footage (S-Log, V-Log, C-Log) and HDR phone video need a *Color
+   Space Transform* to Rec.709 on the first node. Newer iPhones record HDR unless *HDR Video* is off in the camera settings.
+   Other phone video is mostly Rec.709 already, so skip this. Claude's tools can't tell your transform from a grade of yours, so
+   they leave a converted clip alone: correct it by hand, and drag the look onto a later node.
 2. **Exposure.** Use the wheels: **Lift** moves the shadows, **Gamma** the middle, **Gain** the highlights. Get the face or
    the subject to the right brightness before you touch colour.
 3. **Contrast.** Raise *Contrast*, then move *Pivot*: lower for dark pictures, so the shadows don't get crushed.
@@ -28,8 +30,9 @@ Everything happens on the **Color** page. Work in this order on every clip. Each
 | Vectorscope | Colour. Further from the centre is stronger. Skin of every tone sits close to the *Skin Tone Indicator* line |
 
 **Put a look on by hand:** open **LUTs** (top left of the Color page) > *Creative Editor*, then drag a look onto a node.
-Too strong? With that node selected, open the **Key** palette and lower *Key Output Gain*. If the folder is missing,
-right-click in the LUT list and choose *Refresh*.
+If the folder is missing, right-click in the LUT list and choose *Refresh*. Too strong? If the look has a node to itself, select
+that node, open the **Key** palette and lower *Key Output Gain*. This fades everything the node does, corrections too. So if Claude
+put the look on, ask for a lower strength instead.
 
 A LUT is always the *last* thing a node does. So the wheels on the same node change the picture **before** the look, which
 is exactly what you want for small corrections.
@@ -48,7 +51,8 @@ is exactly what you want for small corrections.
 - **Memory colours.** Everyone knows how skin, grass and sky look. Move them a little and it's a style. Move them a lot
   and it looks like a mistake.
 - **Why film looks rich, not loud.** On film, stronger colours block more light, so they get **darker**. Video saturation makes
-  them brighter, which looks cheap. The looks here darken strong colours the way film does.
+  them brighter, which looks cheap. Most looks here darken strong colours the way film does. `airy_cool` and `product_pop` keep
+  them light, and `neon_night` lets blue glow.
 - **Black doesn't have to be black.** Raised blacks feel like a memory or an old print. Deep blacks feel serious and sharp.
 
 ## 3. The twelve looks
@@ -70,7 +74,7 @@ is exactly what you want for small corrections.
 
 Ask Claude, for example: "correct my clips, then put `golden_hour` on them at half strength" or "make a LUT from these three
 photos of mine". The tools are `edit__film_look` and `edit__make_lut`. You see before and after first, your clip gets a new
-colour version, and `edit__remove_look` goes back.
+colour version, and `edit__remove_look` takes the look off. A second look replaces the first.
 
 **Learning from your own pictures** reads their tones, tint and colour strength, then makes a careful look in that direction. It
 can't know what was a grade and what was simply in front of the camera. Give it several normal pictures; dark ones make the
@@ -85,7 +89,7 @@ colours the screen can't show are eased back in (the idea of the ACES gamut comp
 in the file, as Resolve's own LUT description says.
 
 The tests check that greys stay in order, middle grey keeps its brightness, black and white stay neutral, skin tones
-keep their hue, a small difference never becomes more than three times as big (no banding, no jumping), and that FFmpeg
+keep their hue (not in `neon_night` and `mono_film`, which colour everything on purpose), a small difference never becomes more than three times as big (no banding, no jumping), and that FFmpeg
 reading the file gives the same picture as the maths.
 
 Checked on 2026-12-24 in Resolve 21.1.0.17 free: three looks on a full-size frame matched the maths to 0.4% on average and
@@ -102,15 +106,16 @@ saved into this project.
 
 - [Juan Melara](https://juanmelara.com.au/), in his own
   [article on print LUTs](https://juan-melara.squarespace.com/blog/print-film-emulation-luts-for-download): they need the right log
-  input, so convert first; correct *under* the look; greens turn towards yellow and reds towards orange. Used for step 1 and
-  `print_film`.
+  input, so convert and prepare the picture before the LUT. Used for step 1. He calls greens turning yellow-brown and reds turning
+  orange a weakness of a print LUT on digital footage, and advises copying the negative film first. `print_film` has a mild turn of
+  that kind on purpose; that choice is ours, not his advice.
 - [Cullen Kelly](https://www.youtube.com/@CullenKelly), in his own
   [article for Frame.io](https://blog.frame.io/2023/04/03/cinematic-color-saturation-resolve-hsv/): balance first, avoid plain saturation,
   make strong colours darker. [SMPTE's summary](https://www.smpte.org/blog/the-present-and-the-future-of-digital-print-stock-design) of
   his work names the parts of a film look: curve, black and white point, split tone, and exposure that stays put.
 - [Waqas Qazi](https://www.youtube.com/@theqazman): an
   [article on his three rules](https://thepostvillage.squarespace.com/blog/three-rules-every-colorist-should-know-davinci-resolve):
-  corrections first, the finish last.
+  know the intention, list what stands in its way, then solve it with a node order you can repeat. No settings were taken from it.
 
 *Finished public pictures, measured as shown on the page (small samples of small pictures, so only a direction):*
 

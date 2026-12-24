@@ -414,13 +414,14 @@ function Item:AddVersion(name) av(self, name); self.grade = nil; return true end
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
     def test_reference_lut_reads_real_photos_and_videos(self):
+        """The photo must be a detailed one: FFmpeg reads tiny, flat JPEGs in another way, which hid that no real one worked."""
         folder = tempfile.mkdtemp()
-        for name, seconds in (("photo.jpg", "0.04"), ("film.mp4", "2")):
+        for name, picture in (("photo.jpg", "testsrc2=s=1600x1200:d=0.04"), ("film.mp4", "color=0x204080:s=320x180:r=25:d=2")):
             path = os.path.join(folder, name)
-            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=0x204080:s=320x180:r=25:d={seconds}", path], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", picture, path], check=True)
             shots = E._reference_pixels(path)
-            self.assertEqual(len(shots), 1 if name == "photo.jpg" else 3)
-            self.assertGreater(shots[0][0][2], shots[0][0][0])  # blue
+            self.assertEqual([len(s) for s in shots], [96 * 54] * (1 if name == "photo.jpg" else 3))
+        self.assertGreater(shots[0][0][2], shots[0][0][0])  # blue
 
     def test_look_learned_from_pictures(self):
         self.start()
@@ -436,6 +437,92 @@ function Item:AddVersion(name) av(self, name); self.grade = nil; return true end
         self.edit("film_look", "blocked", item_ids=[i], lut="Not there", confirm=True)
         for wrong in ({"name": "nothing"}, {"look": "all", "name": "one name"}, {"look": "clean_film", "pictures": ["a.jpg"]}):
             self.assertEqual(status(E.run("make_lut", wrong)), "blocked", wrong)
+
+    def test_lut_is_found_again_under_the_name_it_was_given(self):
+        self.start()
+        self.picture()
+        self.luts()
+        i = self.place()["id"]
+        for name in ("Mum's kitchen", "warm.cube", "v1.5 warm", "My look!", "मेरी फिल्म", "My look\n2024 trip", "AC/DC", "..", 'say "hi"'):
+            made = E.run("make_lut", {"look": "clean_film", "name": name})["luts"][0]
+            for asked in (name, made["lut"], made["file"]):
+                self.edit("film_look", "preview", item_ids=[i], lut=asked)
+
+    def test_lut_is_written_while_resolve_is_closed(self):
+        folder = self.luts()
+        with mock.patch.object(M, "call_bridge", side_effect=ConnectionError("Bridge not running")):
+            r = E.run("make_lut", {"look": "clean_film"})
+        self.assertEqual((status(r), os.listdir(folder)), ("success", ["clean_film.cube"]))
+        self.assertIn("Resolve wasn't reached", r["_operation"]["warnings"][-1])
+
+    def test_nothing_hides_what_the_user_added_on_top(self):
+        self.start("""local graph = Item.GetNodeGraph
+function Item:GetNodeGraph()
+  local g = graph(self); local tools = g.GetToolsInNode
+  g.GetToolsInNode = function(...) local t = tools(...); t[#t + 1] = fusion:GetData("by_hand"); return t end
+  return g
+end""")
+        self.picture()
+        self.luts()
+        for at, tool, args in ((0, "grade", lambda i: {"fixes": [{"item_id": i, "look": "warm"}]}),
+                               (60, "film_look", lambda i: {"item_ids": [i], "look": "golden_hour"})):
+            i = self.place(START + at)["id"]
+            self.edit(tool, confirm=True, **args(i))
+            before = self.info(i)
+            self.host.data["by_hand"] = "Custom Curves"
+            self.assertIn("Custom Curves", self.edit("remove_look", "blocked", item_ids=[i], what="grade", confirm=True)["reason"])
+            self.assertIn("grade of its own", self.edit("film_look", "blocked", item_ids=[i], look="neon_night", confirm=True)["reason"])
+            self.assertIn("grade of its own", self.edit("grade", "blocked", fixes=[{"item_id": i, "warmth": 1}], confirm=True)["reason"])
+            del self.host.data["by_hand"]
+            self.assertEqual(self.info(i), before)
+            self.edit("remove_look", item_ids=[i], what="grade", confirm=True)
+            self.assertEqual(self.info(i)[0], "Version 1")
+
+    def test_look_put_on_by_hand_over_our_grade_is_the_users(self):
+        self.start()
+        self.picture()
+        self.luts()
+        i = self.place()["id"]
+        self.edit("grade", fixes=[{"item_id": i, "warmth": 1}], confirm=True)
+        self.legacy("set_lut", item_ids=[i], path=E.LUT_FOLDER + "/golden_hour.cube")
+        before = self.info(i)
+        self.edit("film_look", "blocked", item_ids=[i], look="clean_film", confirm=True)
+        self.assertNotIn("edit__remove_look", self.edit("grade", "blocked", fixes=[{"item_id": i, "warmth": 1}], confirm=True)["reason"])
+        self.edit("remove_look", "blocked", item_ids=[i], what="grade", confirm=True)
+        self.assertEqual(self.info(i), before)
+
+    def test_undo_says_which_clips_lose_a_look_and_which_a_grade(self):
+        self.start("""local av, k = Item.AddVersion, 0
+function Item:AddVersion(name) k = k + 1; if k == 4 then return false end; return av(self, name) end""")
+        self.picture()
+        self.luts()
+        ids = [self.place()["id"], self.place(START + 60)["id"]]
+        self.edit("grade", fixes=[{"item_id": i, "look": "warm"} for i in ids], confirm=True)
+        self.edit("film_look", "partial", item_ids=ids, look="clean_film", confirm=True)
+        undo = self.edit("remove_look", "preview", item_ids=ids, what="grade")
+        self.assertEqual([t["removes"] for t in undo["plan"]], ["look", "grade"])
+
+    def test_second_look_says_it_replaces_the_first(self):
+        self.start()
+        self.picture()
+        self.luts()
+        i = self.place()["id"]
+        says = lambda: any("replaces" in w for w in self.edit("film_look", "preview", item_ids=[i], look="neon_night")["_operation"]["warnings"])
+        self.assertFalse(says())
+        self.edit("film_look", item_ids=[i], look="golden_hour", confirm=True)
+        self.assertTrue(says())
+        self.assertFalse(self.edit("film_look", "preview", item_ids=[i], look="neon_night")["plan"]["clips"][0]["over_a_grade"])
+
+    def test_missing_pictures_are_explained(self):
+        self.start("function project:ExportCurrentFrameAsStill() return false end\nsleep = function() end")
+        self.picture()
+        self.luts()
+        i = self.place()["id"]
+        for tool, args in (("grade", {"fixes": [{"item_id": i, "look": "warm"}]}), ("film_look", {"item_ids": [i], "look": "clean_film"}),
+                           ("add_effect", {"item_id": i, "effects": [{"type": "blur"}]})):
+            r = self.edit(tool, confirm=True, **args)
+            self.assertEqual(r["_images"], [])
+            self.assertIn("Edit or Color page", r["_operation"]["warnings"][-1], tool)
 
     def test_picture_from_resolve_waits_while_it_is_busy(self):
         """The first LUT of a session keeps Resolve busy, and it refuses stills meanwhile."""

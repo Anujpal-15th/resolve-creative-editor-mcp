@@ -8,6 +8,7 @@ The looks are original. The numbers were chosen by eye and tested; public work t
 COLOR_GRADING.md. None of them is, or copies, anybody's LUT.
 """
 import math
+import statistics
 
 GAMMA = 2.4
 MID = 0.18 ** (1 / 3)  # OKLab lightness of 18% grey: contrast turns around it, so a look doesn't change the exposure
@@ -192,7 +193,7 @@ def learn(pictures):
         tint = lambda part: [sum(v[i] for v in part) / len(part) for i in (1, 2)]
         rows.append([light[n // 100], light[-1 - n // 100], math.sqrt(sum((v - mean) ** 2 for v in light) / n),
                      sum(math.hypot(v[1], v[2]) for v in labs) / n, *tint(labs[n // 20:n // 3]), *tint(labs[2 * n // 3:-n // 20])])
-    black, white, spread, colour, sa, sb, ha, hb = (sorted(c)[len(c) // 2] for c in zip(*rows))
+    black, white, spread, colour, sa, sb, ha, hb = (statistics.median(c) for c in zip(*rows))
     clamp = lambda v, low, high: max(low, min(high, v))
 
     def tint(a, b):
