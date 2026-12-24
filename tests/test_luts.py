@@ -124,6 +124,12 @@ class Learning(unittest.TestCase):
                     self.assertGreater(sum(a * b for a, b in zip(got[part], want)), 0, f"{name} {part} leans the wrong way")
         self.assertGreater(L.learn([self.scene(L.LOOKS["milky_matte"])])["black"], L.learn([self.scene()])["black"])
 
+    def test_two_opposite_references_meet_in_the_middle(self):
+        cool, warm = [self.scene({**L.PLAIN, "shadows": (0, b), "highs": (0, b)}) for b in (-0.03, 0.03)]
+        for order in ([cool, warm], [warm, cool]):
+            self.assertLess(abs(L.learn(order)["shadows"][1]), 0.003)
+        self.assertLess(L.learn([cool])["shadows"][1], -0.003)
+
     def test_learned_looks_stay_inside_safe_limits(self):
         for px in ([(1, 0, 0)] * 3000, [(0, 0, 0)] * 3000, [(0, 0.1, 1)] * 1500 + [(1, 1, 0)] * 1500):
             look = L.learn([px])

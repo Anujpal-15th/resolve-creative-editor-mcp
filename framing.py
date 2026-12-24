@@ -98,7 +98,8 @@ def source_frame(path, seconds):
     handle, out = tempfile.mkstemp(suffix=".png", prefix="rce_frame_")
     os.close(handle)
     try:
-        M._run_media_command([M._binary("ffmpeg", "FFMPEG"), "-nostdin", "-y", "-v", "error", "-ss", f"{max(0.0, seconds):.3f}",
+        M._run_media_command([M._binary("ffmpeg", "FFMPEG"), "-nostdin", "-y", "-v", "error",
+                              *(["-ss", f"{seconds:.3f}"] if seconds > 0 else []),  # even -ss 0 gives no picture from a photo
                               "-i", M._media_path(path), "-map", "0:v:0", "-frames:v", "1", out], 120)
         if not os.path.getsize(out):
             raise RuntimeError(f"no picture at {seconds:.2f}s in {os.path.basename(path)}")

@@ -175,7 +175,9 @@ Resolve's behaviour.
 - **Trimming in place:** free 21.1 has no `SetStart`/`SetEnd`, so move and trim rebuild the clip as described above.
 - **Power windows, qualifiers, adding nodes, reading a grade's values:** `edit__grade` and `edit__film_look` change the
   whole picture on ungraded clips; do the rest by hand. [How to grade](COLOR_GRADING.md) explains it.
-- **Log footage:** the looks expect Rec.709. Add a Color Space Transform to log clips by hand first.
+- **Log and HDR footage:** the looks expect Rec.709, so add a Color Space Transform to such clips by hand. `edit__grade` and
+  `edit__film_look` then leave the clip alone, because they can't tell your transform from a grade: add the look by hand too, from
+  *LUTs > Creative Editor* (`edit__make_lut` puts it there).
 - **Subtitle tracks:** importing subtitles by script can crash Resolve 21, so you import the SRT yourself.
 - **Fairlight effects and bus routing:** only clip volume, pan, fades and normalization are reachable.
 - **Hearing audio:** Claude measures loudness, silence and beats but can't listen. Listen before final cuts.
