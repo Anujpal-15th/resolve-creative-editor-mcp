@@ -58,6 +58,6 @@ Do not choose music from metadata or beat analysis alone; audition it against th
 
 ## Performance policy
 - Keep the compound 37-tool server as default; do not enable the 390-tool granular mode unless a specific missing API needs it.
-- Do not install heavyweight local models by default on the user's 8 GB RAM machine.
+- Do not install heavyweight local models by default on a machine with 8 GB RAM or less.
 - Use CPU/int8 and small/base transcription models unless the user chooses otherwise.
 - Avoid rerunning transcription when the SHA-256 cache key matches.
