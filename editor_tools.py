@@ -15,11 +15,13 @@ import re
 import shutil
 import statistics
 import subprocess
+import tempfile
 import time
 from fractions import Fraction
 
 import effects
 import framing
+import luts
 import mcp_server as M
 
 S, I, B, N = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}, {"type": "number"}
@@ -131,13 +133,24 @@ TOOLS = [
           "look": {"type": "string", "enum": list(effects.LOOKS)}, "strength": {"type": "number", "description": "0-1"},
           "match_to": {"type": "string", "description": "id of a clip whose colours to match"}}, "required": ["item_id"]}},
        "at": N, "confirm": CONFIRM}, ["fixes"]),
+    T("film_look", "Put a film-style look (3D LUT) on clips, on top of edit__grade. Correct and match the clips with grade first: a "
+      "look can't repair them. Use one look, at one strength, for a whole scene. Preview shows before | after of up to 4 clips. "
+      "Looks: " + "; ".join(f"{k} = {v['about']}" for k, v in luts.LOOKS.items()) + ".",
+      {"item_ids": IDS, "look": {"type": "string", "enum": list(luts.LOOKS)},
+       "strength": {"type": "number", "description": "0-1, default 0.8; 0.5 is gentle"},
+       "lut": {"type": "string", "description": "instead of look: a name made by make_lut"}, "at": N, "confirm": CONFIRM}, ["item_ids"]),
+    T("make_lut", "Write .cube files into Resolve's LUT folder without touching the timeline: one look, `all` of them, or one learned "
+      "from up to 12 reference pictures or videos on this computer that the user may use. Learning reads tones, tint and colour strength; "
+      "it can't copy a grade exactly. For Rec.709 pictures: log footage needs a Color Space Transform before it.",
+      {"look": {"type": "string", "enum": [*luts.LOOKS, "all"]}, "pictures": {"type": "array", "items": S, "description": "file paths"},
+       "strength": {"type": "number", "description": "0-1, default 1"}, "name": S}),
     T("add_effect", "Movement and effects on one clip through Fusion: push_in, pull_out, pan_left, pan_right, punch_in, shake, vignette, "
       "blur, focus_in (starts blurred). One movement per clip, plus others. Do it last: move and trim refuse the clip afterwards.",
       {"item_id": S, "effects": {"type": "array", "items": {"type": "object", "properties": {
           "type": {"type": "string", "enum": list(effects.FX_NAMES)}, "amount": {"type": "number", "description": "0-1, default 0.5"},
           "at": {"type": "integer", "description": "punch_in: frame within the clip"}}, "required": ["type"]}},
        "focus": dict(POINT, description="[x, y] a zoom goes towards, 0-1"), "confirm": CONFIRM}, ["item_id", "effects"]),
-    T("remove_look", "Undo edit__grade (back to the earlier colour version) or edit__add_effect. Refuses grades and "
+    T("remove_look", "Undo edit__grade or edit__film_look (what=grade: one step back, to the earlier colour version) or edit__add_effect. Refuses grades and "
       "compositions it didn't make, or where anything was added since; changed settings inside an effect are lost with it.",
       {"item_ids": IDS, "what": {"type": "string", "enum": ["grade", "effect"]}, "confirm": CONFIRM}, ["item_ids", "what"]),
     T("rough_cut", "Make a NEW timeline from one media-pool clip without its silences, split at scene changes, or from ranges you give. "
@@ -1010,6 +1023,7 @@ def fix_framing(a):
 # ---------- colour ----------
 CDL_TOOLS = {"Primary Balance", "Saturation, Hue & Lum Mix"}  # what Resolve lists on a node that only has a CDL
 CAME_FROM = " from "  # a version made here is named "RCE <time> from <the version that was active>"
+LUT_FOLDER = "Creative Editor"  # inside Resolve's LUT folder, so the looks also show up in its LUT browser
 OURS = "RCE "  # grade versions and Fusion compositions made here start with this
 
 
@@ -1058,9 +1072,15 @@ def _graded(info):
         return "its grade can't be read, so it might already have one"
     # A grade made here may be redone, unless something was added to it since.
     mine = CDL_TOOLS if (info.get("version") or "").startswith(OURS) else set()
+    if mine and len(info["nodes"]) == 1 and _our_lut(info):
+        return "it has a look from edit__film_look on top; take that off with edit__remove_look, then grade, then add the look again"
     if len(info["nodes"]) > 1 or any(n.get("lut") or set(_list(n.get("tools"))) - mine for n in info["nodes"]):
         return "it already has a grade of its own; adjust it on the Color page, or make a new version there first"
     return None
+
+
+def _our_lut(info):
+    return any((n.get("lut") or "").replace("\\", "/").startswith(LUT_FOLDER + "/") for n in info["nodes"])
 
 
 def _came_from(version):
@@ -1189,6 +1209,155 @@ def grade(a):
             "_images": _real_frames([(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:min(4, done)]])}
 
 
+# ---------- looks ----------
+def _lut_home():
+    known = (os.environ.get("RESOLVE_LUT_DIR"),
+             os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "Blackmagic Design", "DaVinci Resolve", "Support", "LUT"),
+             "/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT", "/opt/resolve/LUT", "/home/resolve/LUT")
+    for path in known:
+        if path and os.path.isdir(path):
+            return path
+    raise ValueError("Resolve's LUT folder was not found; set RESOLVE_LUT_DIR to it")
+
+
+def _save_lut(name, text):
+    """Name for Resolve and full path. A file with other contents may be in use somewhere, so it is never replaced."""
+    folder = os.path.join(_lut_home(), LUT_FOLDER)
+    os.makedirs(folder, exist_ok=True)
+    name, n = re.sub(r"[^\w -]", "", name).strip()[:60] or "look", 1
+    while True:
+        file = f"{name}{f' v{n}' if n > 1 else ''}.cube"
+        path = os.path.join(folder, file)
+        try:
+            with open(path, "x", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except FileExistsError:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                if f.read() != text:
+                    n += 1
+                    continue
+        return f"{LUT_FOLDER}/{file}", path
+
+
+def _look_name(look, strength):
+    return look if strength == 1 else f"{look} {round(100 * strength)}"
+
+
+def _reference_pixels(path):
+    """A photo as one picture; a video as three."""
+    length = float(M.run_media_tool("probe_media", {"path": path}).get("duration") or 0)
+    out = []
+    for at in ([0.15 * length, 0.5 * length, 0.85 * length] if length > 1 else [0]):
+        frame, _ = framing.source_frame(path, at)
+        try:
+            out.append(effects.pixels(frame, 96, 54))
+        finally:
+            os.remove(frame)
+    return out
+
+
+def make_lut(a):
+    strength, look, pictures = _number(a, "strength", 0.05, 1, 1.0), a.get("look"), a.get("pictures")
+    if bool(look) == bool(pictures):
+        return _blocked("give either a look or reference pictures")
+    if pictures and len(pictures) > 12:
+        return _blocked("give up to 12 pictures")
+    if look == "all" and a.get("name"):
+        return _blocked("a name goes with one look, not with all of them")
+    if pictures:
+        made = {a.get("name") or "learned look": luts.learn([px for p in pictures for px in _reference_pixels(p)])}
+    elif look == "all":
+        made = {_look_name(k, strength): v for k, v in luts.LOOKS.items()}
+    else:
+        made = {a.get("name") or _look_name(look, strength): luts.LOOKS[look]}
+    out = []
+    for name, numbers in made.items():
+        lut, path = _save_lut(name, luts.cube(numbers, strength, title=name.replace('"', "")))
+        out.append({"lut": lut, "file": path, "look": numbers})
+    warnings = ["for corrected Rec.709 pictures; convert log footage first"]
+    try:
+        _b("refresh_luts")
+    except (ConnectionError, OSError, RuntimeError):
+        warnings.append("Resolve wasn't reached: restart it or right-click in the LUT browser and choose Refresh to see them")
+    return _op("success", True, {"luts_written": len(out)}, warnings, luts=out)
+
+
+def film_look(a):
+    at, ids, look, strength = _moment(a), a["item_ids"], a.get("look"), _number(a, "strength", 0.05, 1, 0.8)
+    if not ids or len(set(ids)) != len(ids):
+        return _blocked("give one or more clips, each once")
+    if bool(look) == bool(a.get("lut")):
+        return _blocked("give either a look or the name of a LUT made by edit__make_lut")
+    if look:
+        name = _look_name(look, strength)
+        text = luts.cube(luts.LOOKS[look], strength, title=name)
+    else:
+        if a.get("strength") is not None:
+            return _blocked("a LUT's strength is set when it is made; make a gentler one with edit__make_lut")
+        name = re.sub(r"\.cube$", "", os.path.basename(a["lut"].replace("\\", "/")))
+        try:
+            with open(os.path.join(_lut_home(), LUT_FOLDER, name + ".cube"), encoding="utf-8") as f:
+                text = f.read()
+            luts.read_cube(text)
+        except (OSError, ValueError) as exc:
+            return _blocked(f"no usable LUT called {name!r} from edit__make_lut: {exc}")
+    info = _b("grade_info", item_ids=ids)
+    if "yrgb" not in str(info.get("color_science") or "").lower() or "managed" in str(info.get("color_science")).lower():
+        return _blocked(f"the project uses {info.get('color_science')} colour management; these looks are made for plain Rec.709")
+    now, plan, images = {g["id"]: g for g in _list(info["items"])}, [], []
+    with tempfile.TemporaryDirectory(prefix="rce_lut_") as folder:
+        trial = os.path.join(folder, "look.cube")
+        with open(trial, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        for i, item, detail, clip, _ in _framing_clips(ids):
+            label, g = (item or {}).get("name") or i, now.get(i, {})
+            ours = (g.get("version") or "").startswith(OURS) and _our_lut(g)
+            why = _no_picture(item, detail, clip) or (None if ours and len(g["nodes"]) == 1 else _graded(g))
+            if why:
+                return _blocked(f"{label}: {why}")
+            version = g.get("version") or "Version 1"
+            plan.append({"id": i, "name": label, "at": _tc(item["start"]), "middle": item["start"] + int(at * item["duration"]),
+                         "over_a_grade": version.startswith(OURS), "back": _came_from(version) if ours else version})
+            if a.get("confirm") or len(images) == 4:
+                continue
+            try:
+                path, source = _framing_shot(item, detail, clip, at)
+                try:
+                    images.append({"label": f"{label}: before | after (approximate)", "data": framing.render(
+                        path, source, source, [dict(framing.PLAIN)] * 2, grid=False, last_filter=luts.lut_filter(trial))})
+                finally:
+                    os.remove(path)
+            except (RuntimeError, ValueError, OSError) as exc:
+                return _blocked(f"{label}: {exc}")
+    shown = [{k: p[k] for k in ("id", "name", "at", "over_a_grade")} for p in plan]
+    if not a.get("confirm"):
+        return {**_preview({"look": name, "clips": shown}, [
+            "the pictures start from the source file, without the grade under the look",
+            "log footage must be converted to Rec.709 first",
+            "goes into a new colour version; edit__remove_look goes back one step",
+            "move and trim keep only the active version, so do those first if you may want to undo"]), "_images": images}
+    lut, _ = _save_lut(name, text)
+    _b("refresh_luts")
+    snapshot, stamp, versions, trouble = _backup_first(a, "before look"), OURS + _unique("%H%M%S"), {}, []
+    for p in plan:
+        try:
+            _b("apply_lut", item_id=p["id"], version=stamp + CAME_FROM + p["back"], path=lut)
+            versions[p["id"]] = stamp + CAME_FROM + p["back"]
+        except Exception as exc:
+            trouble.append(f"stopped at {p['name']} ({p['at']}): {exc}")
+            break
+    try:
+        after = {g["id"]: g for g in _list(_b("grade_info", item_ids=ids)["items"])}
+    except Exception as exc:
+        after = {}
+        trouble.append(f"the result could not be read back: {exc}")
+    good = [i for i, v in versions.items() if i in after and after[i].get("version") == v and _our_lut(after[i])]
+    ok = len(good) == len(plan) and not trouble
+    return {**_op("success" if ok else "partial" if versions else "failed", ok, {"clips_with_look": len(good)}, trouble,
+                  snapshot=snapshot, lut=lut, plan=shown),
+            "_images": _real_frames([(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:4] if p["id"] in versions])}
+
+
 # ---------- Fusion effects ----------
 def add_effect(a):
     (i, item, detail, clip, problem), = _framing_clips([a["item_id"]])
@@ -1251,7 +1420,7 @@ def remove_look(a):
         for g in _list(_b("grade_info", item_ids=ids)["items"]):
             back = _came_from(g.get("version") or "")
             if back == (g.get("version") or "") or back not in _list(g.get("versions")):
-                return _blocked(f"{items.get(g['id'])}: its grade was not made by edit__grade")
+                return _blocked(f"{items.get(g['id'])}: its grade was not made by edit__grade or edit__film_look")
             todo.append({"id": g["id"], "name": items.get(g["id"]), "back_to_version": back})
     else:
         for f in _list(_b("fx_info", item_ids=ids)):
@@ -1647,7 +1816,7 @@ HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_ran
             "set_speed": set_speed, "copy_grade": copy_grade, "add_markers": add_markers,
             "add_audio_markers": add_audio_markers, "add_captions": add_captions, "export_srt": export_srt,
             "export_timeline": export_timeline, "review_framing": review_framing,
-            "fix_framing": fix_framing, "review_color": review_color, "grade": grade,
+            "fix_framing": fix_framing, "review_color": review_color, "grade": grade, "film_look": film_look, "make_lut": make_lut,
             "add_effect": add_effect, "remove_look": remove_look, "rough_cut": rough_cut, "qc_file": qc_file, "batch": batch, "audit_log": audit_log}
 READ_ONLY = {"doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file", "review_framing", "review_color"}
 CONFIRMED = {t["name"] for t in TOOLS if "confirm" in t["inputSchema"]["properties"]}

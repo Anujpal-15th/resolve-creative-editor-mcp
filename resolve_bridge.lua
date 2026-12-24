@@ -697,10 +697,11 @@ function OPS.export_frame(a)
     if frame and frame >= t:GetEndFrame() then error(a.timecode .. " is past the end of the timeline", 0) end
   end
   local path = DIR .. "frame.png"
-  if not proj():ExportCurrentFrameAsStill(path) then
-    error("ExportCurrentFrameAsStill failed (try the Edit or Color page)", 0)
+  for _ = 1, 6 do  -- the first LUT of a session keeps Resolve busy for some seconds, and it refuses stills meanwhile
+    if proj():ExportCurrentFrameAsStill(path) then return { path = path } end
+    sleep(1)
   end
-  return { path = path }
+  error("ExportCurrentFrameAsStill failed (try the Edit or Color page)", 0)
 end
 
 function OPS.open_page(a)
@@ -902,6 +903,29 @@ function OPS.apply_cdl(a)
   end
   local ok = it:SetCDL({ NodeIndex = "1", Slope = a.slope, Offset = a.offset, Power = a.power, Saturation = a.saturation })
   return { ok = ok and true or false, new_version = version }
+end
+
+-- A LUT on node 1, in a new colour version that starts as a copy of the present one. If that fails, or the copy came
+-- without the grade it should have, the old version is put back.
+function OPS.apply_lut(a)
+  local it = find_item(a.item_id)
+  local was = try(it, "GetCurrentVersion")
+  local function tools()
+    local g = try(it, "GetNodeGraph")
+    return #each(g and try(g, "GetToolsInNode", 1))
+  end
+  local before = tools()
+  if type(was) ~= "table" or not try(it, "AddVersion", a.version, 0) then
+    error("Resolve did not add a colour version, so nothing was changed", 0)
+  end
+  local why
+  if tools() < before then why = "Resolve's new colour version came without the clip's grade"
+  elseif not it:SetLUT(1, a.path) then why = "Resolve did not load the LUT " .. tostring(a.path) end
+  if why then
+    it:LoadVersionByName(was.versionName, 0)
+    error(why .. "; the clip is back on " .. was.versionName, 0)
+  end
+  return { ok = true }
 end
 
 function OPS.load_version(a)

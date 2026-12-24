@@ -314,6 +314,19 @@ class On211(unittest.TestCase):
         self.assertIn("already has a grade", self.edit("grade", "blocked", fixes=[{"item_id": b, "look": "warm"}], confirm=True)["reason"])
         self.edit("remove_look", "blocked", item_ids=[b], what="grade", confirm=True)
 
+    def test_edit_looks(self):
+        self.picture()
+        with mock.patch.dict(os.environ, {"RESOLVE_LUT_DIR": tempfile.mkdtemp()}):
+            made = self.edit("make_lut", look="all")["luts"]
+            self.assertEqual(len(made), len(E.luts.LOOKS))
+            i = self.place()["id"]
+            self.assertEqual(len(self.edit("film_look", "preview", item_ids=[i], look="mono_film")["_images"]), 1)
+            self.assertEqual(self.host.noted("lut"), [])
+            r = self.edit("film_look", item_ids=[i], look="mono_film", confirm=True)
+            self.assertEqual((r["_operation"]["verification"], r["_images"][0]["data"]), ("passed", b"real"))
+            self.edit("remove_look", item_ids=[i], what="grade", confirm=True)
+            self.assertEqual(E._b("grade_info", item_ids=[i])["items"][0]["version"], "Version 1")
+
     def test_edit_effects(self):
         self.picture()
         i = self.place()["id"]

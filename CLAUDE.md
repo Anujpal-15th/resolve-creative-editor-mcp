@@ -18,6 +18,8 @@
   Fix real mistakes only; leave deliberate framing alone. It can't change the camera's viewpoint.
 - For colour, look at `edit__review_color`, correct with `edit__grade` first and add a look second, then check the frames
   Resolve sends back. Clips the user graded are refused: leave them alone.
+- `edit__film_look` (3D LUT) goes on after correcting and matching: one look, one strength per scene. Log footage needs a
+  Color Space Transform first. `COLOR_GRADING.md` explains the looks. Never call a look somebody's own LUT.
 - `edit__add_effect` comes last on a clip: move, trim and reframing refuse it afterwards until `edit__remove_look`.
 - `edit__rough_cut` makes a new timeline. Don't treat every silence it finds as a cut; show the longest pauses first.
 - Prefer `edit__set_enabled` (reversible) over deleting clips.

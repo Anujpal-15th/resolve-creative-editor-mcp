@@ -1,10 +1,11 @@
 """Ways an edit used to lose or misplace work, each reproduced through the real bridge on a misbehaving fake Resolve."""
-import json, os, tempfile, unittest
+import json, os, shutil, subprocess, tempfile, unittest
 from unittest import mock
 
 import test_bridge_ops as T
 
 E, M, START = T.E, T.M, T.START
+status = lambda r: r["_operation"]["status"]
 OVERWRITE = """local ap = Pool.AppendToTimeline
 function Pool:AppendToTimeline(specs)  -- a new clip replaces what is under it on its track
   local before = {}; for _, x in ipairs(project.current.items) do before[x] = true end
@@ -326,6 +327,122 @@ function Item:AddVersion(name) k = k + 1; if k == 2 then return false end; retur
         r = self.edit("grade", "partial", fixes=[{"item_id": i, "look": "warm"} for i in ids], confirm=True)
         self.assertEqual(r["_operation"]["changes"]["clips_graded"], 1)
         self.assertIn("stopped at", r["_operation"]["warnings"][0])
+
+    def luts(self):
+        folder = tempfile.mkdtemp()
+        p = mock.patch.dict(os.environ, {"RESOLVE_LUT_DIR": folder})
+        p.start()
+        self.addCleanup(p.stop)
+        return os.path.join(folder, E.LUT_FOLDER)
+
+    def info(self, i):
+        g = E._b("grade_info", item_ids=[i])["items"][0]
+        node = g["nodes"][0]
+        return g["version"], node["lut"].replace("\\", "/"), [t for t in E._list(node["tools"]) if not t.startswith("LUT")]
+
+    def test_look_goes_over_a_grade_and_comes_off_first(self):
+        self.start()
+        self.picture()
+        folder, i = self.luts(), self.place()["id"]
+        self.edit("grade", fixes=[{"item_id": i, "warmth": 1}], confirm=True)
+        graded = self.info(i)
+        self.edit("film_look", "preview", item_ids=[i], look="golden_hour")
+        self.assertFalse(os.path.exists(folder), "a preview left a file in Resolve's folder")
+        self.assertEqual(self.info(i), graded)
+        r = self.edit("film_look", item_ids=[i], look="golden_hour", strength=0.5, confirm=True)
+        version, lut, tools = self.info(i)
+        self.assertEqual(lut, E.LUT_FOLDER + "/golden_hour 50.cube")
+        self.assertEqual(tools, graded[2], "the grade under the look was lost")
+        E.luts.read_cube(open(os.path.join(folder, "golden_hour 50.cube")).read())
+        self.edit("film_look", item_ids=[i], look="neon_night", confirm=True)  # a second look replaces the first
+        self.edit("remove_look", item_ids=[i], what="grade", confirm=True)
+        self.assertEqual(self.info(i), graded)
+        self.edit("remove_look", item_ids=[i], what="grade", confirm=True)
+        self.assertEqual(self.info(i)[0], "Version 1")
+
+    def test_look_refuses_work_the_user_did(self):
+        self.start()
+        self.picture()
+        self.luts()
+        i = self.place()["id"]
+        self.legacy("set_lut", item_ids=[i], path="Mine/special.cube")
+        r = self.edit("film_look", "blocked", item_ids=[i], look="clean_film", confirm=True)
+        self.assertIn("already has a grade", r["reason"])
+        self.assertEqual(self.info(i)[:2], ("Version 1", "Mine/special.cube"))
+
+    def test_grading_under_a_look_says_what_to_do(self):
+        self.start()
+        self.picture()
+        self.luts()
+        i = self.place()["id"]
+        self.edit("film_look", item_ids=[i], look="clean_film", confirm=True)
+        self.assertIn("edit__remove_look", self.edit("grade", "blocked", fixes=[{"item_id": i, "warmth": 1}], confirm=True)["reason"])
+
+    def test_look_resolve_refuses_leaves_the_old_version_active(self):
+        self.start("function Item:SetLUT() return false end")
+        self.picture()
+        self.luts()
+        i = self.place()["id"]
+        r = self.edit("film_look", "failed", item_ids=[i], look="clean_film", confirm=True)
+        self.assertEqual(self.info(i)[:2], ("Version 1", ""))
+        self.assertIn("did not load", r["_operation"]["warnings"][0])
+
+    def test_new_version_that_drops_the_grade_is_reported(self):
+        self.start("""local av = Item.AddVersion
+function Item:AddVersion(name) av(self, name); self.grade = nil; return true end""")
+        self.picture()
+        self.luts()
+        i = self.place()["id"]
+        self.edit("grade", fixes=[{"item_id": i, "warmth": 1}], confirm=True)
+        before = self.info(i)
+        self.edit("film_look", "failed", item_ids=[i], look="clean_film", confirm=True)
+        self.assertEqual(self.info(i), before)
+
+    def test_lut_files_in_use_are_never_overwritten(self):
+        self.start()
+        folder = self.luts()
+        a = E.run("make_lut", {"look": "clean_film", "name": "My look"})
+        b = E.run("make_lut", {"look": "clean_film", "name": "My look"})
+        c = E.run("make_lut", {"look": "neon_night", "name": "My look"})
+        self.assertEqual([x["luts"][0]["lut"] for x in (a, b, c)], [f"{E.LUT_FOLDER}/My look.cube"] * 2 + [f"{E.LUT_FOLDER}/My look v2.cube"])
+        self.assertEqual(len(os.listdir(folder)), 2)
+        self.picture()
+        r = self.edit("film_look", item_ids=[self.place()["id"]], look="clean_film", strength=1, confirm=True)
+        self.assertEqual(r["lut"], E.run("make_lut", {"look": "clean_film"})["luts"][0]["lut"], "one look, two files")
+        d = E.run("make_lut", {"look": "clean_film", "name": "../../evil"})["luts"][0]["file"]
+        self.assertEqual(os.path.dirname(d), folder)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
+    def test_reference_lut_reads_real_photos_and_videos(self):
+        folder = tempfile.mkdtemp()
+        for name, seconds in (("photo.jpg", "0.04"), ("film.mp4", "2")):
+            path = os.path.join(folder, name)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=0x204080:s=320x180:r=25:d={seconds}", path], check=True)
+            shots = E._reference_pixels(path)
+            self.assertEqual(len(shots), 1 if name == "photo.jpg" else 3)
+            self.assertGreater(shots[0][0][2], shots[0][0][0])  # blue
+
+    def test_look_learned_from_pictures(self):
+        self.start()
+        self.picture(colour=(0.1, 0.2, 0.5))
+        self.luts()
+        i = self.place()["id"]
+        with mock.patch.object(E, "_reference_pixels", lambda path: [[(0.1, 0.2, 0.5)] * 500]):
+            r = E.run("make_lut", {"pictures": ["a.jpg", "b.jpg"], "name": "From my photos"})
+        self.assertEqual(status(r), "success", r)
+        self.assertLess(r["luts"][0]["look"]["shadows"][1], 0)  # towards blue
+        self.edit("film_look", item_ids=[i], lut="From my photos", confirm=True)
+        self.assertEqual(self.info(i)[1], f"{E.LUT_FOLDER}/From my photos.cube")
+        self.edit("film_look", "blocked", item_ids=[i], lut="Not there", confirm=True)
+        for wrong in ({"name": "nothing"}, {"look": "all", "name": "one name"}, {"look": "clean_film", "pictures": ["a.jpg"]}):
+            self.assertEqual(status(E.run("make_lut", wrong)), "blocked", wrong)
+
+    def test_picture_from_resolve_waits_while_it_is_busy(self):
+        """The first LUT of a session keeps Resolve busy, and it refuses stills meanwhile."""
+        self.start("""local n = 0
+function project:ExportCurrentFrameAsStill(path) n = n + 1; return n > 2 end""")
+        self.place()
+        self.assertIn("path", E._b("export_frame", timecode=E._tc(START + 5)))
 
     def test_playhead_trouble_does_not_hide_a_finished_grade(self):
         self.start()
