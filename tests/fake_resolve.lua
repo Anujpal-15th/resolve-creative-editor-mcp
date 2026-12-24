@@ -117,17 +117,28 @@ end
 function Item:GetTakesCount() return 0 end
 function Item:GetNumNodes() return 1 end
 function Item:GetNodeGraph()
-  return { GetNumNodes = function() return 1 end, GetLUT = function() return self.lut or "" end,
-           GetToolsInNode = function() return list(self.grade and { "Primary Balance" } or {}) end }
+  return { GetNumNodes = function() return 1 end,
+           GetLUT = function() return ((self.lut or ""):gsub("/", "\\")) end,  -- as 21.1 on Windows answers
+           GetToolsInNode = function()
+             local tools = {}
+             if self.lut then tools[1] = "LUT: " .. self.lut end
+             if self.grade then tools[#tools + 1] = "Primary Balance" end
+             return list(tools)
+           end }
 end
 function Item:GetVersionNameList() return list(self.versions) end
 function Item:GetCurrentVersion() return { versionName = self.version, versionType = 0 } end
-function Item:AddVersion(name)
-  self.saved[self.version] = self.grade; self.versions[#self.versions + 1] = name; self.version = name; return true
+function Item:AddVersion(name)  -- the new one starts as a copy, as in Resolve
+  self.saved[self.version] = { self.grade, self.lut }; self.versions[#self.versions + 1] = name; self.version = name; return true
 end
-function Item:LoadVersionByName(name) self.saved[self.version] = self.grade; self.version, self.grade = name, self.saved[name]; return true end
+function Item:LoadVersionByName(name)
+  self.saved[self.version] = { self.grade, self.lut }
+  local v = self.saved[name] or {}
+  self.version, self.grade, self.lut = name, v[1], v[2]
+  return true
+end
 function Item:SetCDL(c) self.grade = c.Slope; note("cdl", c.Slope .. "|" .. c.Saturation); return true end
-function Item:SetLUT(node, path) note("lut", path); return true end
+function Item:SetLUT(node, path) self.lut = path; note("lut", path); return true end
 function Item:CopyGrades(to) for _, x in ipairs(to) do x.grade = self.grade; note("grade_copied", tostring(self.grade)) end; return true end
 local Timeline = class()
 local function new_item(t, kind, track, name, start, duration, left, clip)

@@ -37,7 +37,7 @@ Destructive edit__ tools return a preview first: show it to the user, then repea
 several changes. Never rebuild a whole timeline, never delete clips without asking, never render unless told to.
 Do not mix legacy__ and resolve__ edits on one timeline. Read resolve__knowledge for editorial, colour and audio craft.
 To judge composition look at edit__review_framing pictures, then use edit__fix_framing.
-For colour use edit__review_color, then edit__grade. Movement and effects: edit__add_effect, as the last step on a clip.
+For colour use edit__review_color, then edit__grade, then edit__film_look for a style. Movement and effects: edit__add_effect, as the last step on a clip.
 You cannot hear audio: say so rather than implying it."""
 
 class Child:

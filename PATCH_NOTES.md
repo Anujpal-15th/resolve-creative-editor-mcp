@@ -1,5 +1,18 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Film looks and LUTs (2026-12-24)
+
+- `edit__film_look` puts one of twelve original film-style looks on clips, on top of `edit__grade`: preview, backup, new colour
+  version, read-back and Resolve's own frames. `edit__remove_look` goes back one step. Clips the user graded are refused.
+- `edit__make_lut` writes looks as 33-point `.cube` files into a *Creative Editor* folder in Resolve's LUT list, or learns a gentle
+  look from the user's own pictures and videos. It never replaces a file with other contents.
+- `luts.py` holds the colour maths, in plain Python. [COLOR_GRADING.md](COLOR_GRADING.md) explains grading, colour theory, the looks,
+  the checks and which public work suggested a direction.
+- Stills from Resolve are tried again for a few seconds: the first LUT of a session keeps it too busy to answer.
+- Checked live on Resolve 21.1.0.17 free: preview, look on a plain and on a graded clip, second look, refusal, undo, learning from
+  a photo and a video, all twelve files. **Fake Resolve only:** 21.2.
+- Update the bridge too (run setup again): the look needs its new `apply_lut` operation.
+
 ## Colour, Fusion effects and rough cuts (2026-12-22)
 
 - `edit__review_color` measures brightness, clipping, cast and saturation, and says which clips differ from the rest.
