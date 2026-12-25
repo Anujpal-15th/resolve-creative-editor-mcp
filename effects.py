@@ -113,18 +113,55 @@ def cdl_filter(g):
 
 
 # ---------- Fusion effects ----------
-FX_NAMES = ("push_in", "pull_out", "pan_left", "pan_right", "punch_in", "shake", "vignette", "blur", "focus_in")
+MOVES = ("push_in", "pull_out", "pan_left", "pan_right", "punch_in", "shake", "box")
+TIMED = ("flash", "zoom_blur", "halftone", "glitch", "glow", "grain")  # not in the calculated preview
+FX_NAMES = (*MOVES, "vignette", "blur", "focus_in", *TIMED)
+STARTS = ("punch_in", "box", "glitch", "flash", "zoom_blur")  # the ones that take `at`
+GREY = "(.3*r1+.59*g1+.11*b1)"
+# Fusion's Custom tool: angles are in degrees, powers are written with ^, x and y run from 0 to 1.
+DOTS = f"min(1,max(0,({GREY}-.34)*1.9+%g*sin((x*%d+y*%d)*18)*sin((x*%d-y*%d)*18)))"
+TEAR = "n1*if(abs(sin(floor(y*26)*12.9898+n2*7.13))>.55,sin(floor(y*26)*78.233+n2*3.7),0)"  # bands that jump sideways
 
 
-def fx_nodes(effects, frames, focus=(0.5, 0.5)):
+def _accent(kind, amount, at, last, size):
+    """Glow, grain and the short accents on a cut."""
+    if kind == "glow":
+        return {"tool": "SoftGlow", "inputs": {"Threshold": 0.7, "Gain": 1.0, "XGlowSize": 22, "Blend": 0.6 * amount}}
+    if kind == "grain":
+        return {"tool": "FilmGrain", "inputs": {"Monochrome": 1, "Strength": 0.02, "Size": 1.2, "Blend": 0.9 * amount}}
+    if kind in ("flash", "zoom_blur"):
+        if not 0 <= at < last:
+            raise ValueError(f"{kind} needs `at` inside the clip")
+        fades = lambda top, frames: [*([[at - 1, 0]] if at else []), [at, top], [min(last, at + frames), 0]]
+        if kind == "flash":
+            return {"tool": "BrightnessContrast", "inputs": {"ClipWhite": 1}, "keys": {"Brightness": fades(0.25 + 0.7 * amount, 4)}}
+        return {"tool": "DirectionalBlur", "inputs": {"Type": 3}, "keys": {"Length": fades(0.2 * amount, 5)}}
+    if kind == "halftone":  # brown ink on cream paper
+        dots = DOTS % (0.76 * amount, *size, *size)
+        return {"tool": "Custom", "into": "Image1", "inputs": {"RedExpression": f"a1*min(1,.16+.84*(({dots})^.75))", "GreenExpression":
+                f"a1*min(1,.09+.85*(({dots})^1.05))", "BlueExpression": f"a1*min(1,.045+.8*(({dots})^1.45))", "AlphaExpression": "a1"}}
+    end = min(last, at + 10)
+    if not 0 <= at < end - 1:
+        raise ValueError("glitch needs `at` inside the clip, with a few frames after it")
+    jumps = [[f, amount * 0.2 * (0.35 + 0.65 * abs(math.sin(2.4 * (f - at) + 1)))] for f in range(at, end)]
+    from_x = lambda shift="": f"min(.999,max(.001,x+{TEAR}{shift})),y"  # stays inside the picture, or the sides turn black
+    return {"tool": "Custom", "into": "Image1", "inputs": {"RedExpression": f"getr1b({from_x('+n1*.25')})", "GreenExpression": f"getg1b({from_x()})",
+            "BlueExpression": f"getb1b({from_x('-n1*.25')})", "AlphaExpression": "a1"},
+            "keys": {"NumberIn1": [*([[at - 1, 0]] if at else []), *jumps, [end, 0]], "NumberIn2": [[f, 1.37 * f] for f in range(at, end + 1)]}}
+
+
+def fx_nodes(effects, frames, focus=(0.5, 0.5), size=(1920, 1080)):
     """Node chain for the bridge, and the framing views (zoom, pan, tilt in fractions of the picture) at given frames.
 
-    effects: [{type, amount 0-1, at (frame, punch_in only)}]. Movement never uncovers an edge: it only happens inside
-    the zoom it adds."""
+    effects: [{type, amount 0-1, at (frame, for those in STARTS)}]. Movement never uncovers an edge: it only
+    happens inside the zoom it adds. The exception is box, which is meant to show the track below around it."""
     if len(effects) != len({e["type"] for e in effects}):
         raise ValueError("use each effect once")
+    wrong = [e["type"] for e in effects if e.get("at") is not None and e["type"] not in STARTS]
+    if wrong:
+        raise ValueError(f"{', '.join(wrong)} can't start at a chosen frame; leave out `at`")
     nodes, last = [], frames - 1
-    moves = [e for e in effects if e["type"] in ("push_in", "pull_out", "pan_left", "pan_right", "punch_in", "shake")]
+    moves = [e for e in effects if e["type"] in MOVES]
     if len(moves) > 1:
         raise ValueError("use one movement per clip")
     still = lambda f: (1.0, 0.0, 0.0)
@@ -147,6 +184,12 @@ def fx_nodes(effects, frames, focus=(0.5, 0.5)):
                 move["keys"]["Size"] = [[0, a], [last, b]]
                 view = lambda f: about(a + (b - a) * ease(f))
             move["inputs"]["Pivot"] = [pivot[0], pivot[1]]
+        elif kind == "box":
+            at, small = int(moves[0].get("at") if moves[0].get("at") is not None else min(15, frames // 2)), 0.3 + 0.4 * amount
+            if not 1 < at < last:
+                raise ValueError("box needs `at` inside the clip: the frame where it fills the picture")
+            move["keys"]["Size"] = [[0, small], [at - 1, small], [at, 1.0], [last, 1.0]]
+            view = lambda f: (1.0 if f >= at else small, 0.0, 0.0)
         else:
             z = 1.04 if kind == "shake" else 1 + 0.25 * amount
             room = (z - 1) / 2
@@ -171,6 +214,10 @@ def fx_nodes(effects, frames, focus=(0.5, 0.5)):
         elif e["type"] == "vignette":
             nodes.append({"tool": "BrightnessContrast", "inputs": {"Gain": 1 - 0.75 * amount},
                           "mask": {"tool": "EllipseMask", "inputs": {"Width": 0.95, "Height": 0.95, "SoftEdge": 0.35, "Invert": 1}}})
+        elif e["type"] in TIMED:
+            nodes.append(_accent(e["type"], amount, int(e.get("at") or 0), last, size))
+    if moves and moves[0]["type"] == "box":
+        nodes.append(nodes.pop(0))  # effects belong to the picture in the box, not to the space around it
     return nodes, view
 
 

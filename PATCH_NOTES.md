@@ -1,5 +1,15 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Lessons from a cinematic reel (2026-12-26)
+
+- `CREATIVE_GUIDE.md`, also served by `edit__creative_guide`: choosing shots, rhythm, layers, Fusion traps, the order of a grade and
+  the frame checks that caught mistakes. It grows with each edit.
+- `edit__add_effect` gains `box` (small over the track below, then full), `flash`, `zoom_blur`, `glitch`, `halftone`, `glow` and `grain`.
+  The calculated preview says which effects it can't show; Resolve's own frames come back after confirming.
+- New look `travel_film`: cool blacks, cream highlights, teal skies, olive greens.
+- **Live-tested** on free Resolve 21.1: all seven effects through the bridge, and the look on eleven clips. **Fake Resolve only:** the whole
+  `edit__add_effect` call with the new effects, and 21.2.
+
 ## Fixes to the film looks after review (2026-12-24)
 
 - `edit__make_lut` can learn from normal JPEG photos. FFmpeg gave no picture for them, and the old test used a photo too small to

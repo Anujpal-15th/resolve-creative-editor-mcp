@@ -345,6 +345,21 @@ class On211(unittest.TestCase):
         self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
         self.edit("move_item", item_id=i, record=START + 200, confirm=True)
 
+    def test_edit_accents(self):
+        self.picture()
+        i = self.place()["id"]
+        for kind in E.effects.FX_NAMES:
+            r = self.edit("add_effect", item_id=i, effects=[{"type": kind, **({"at": 5} if kind in E.effects.STARTS else {})}], confirm=True)
+            if kind == "glitch":
+                self.assertIn("frame 6", str([p["label"] for p in r["_images"]]), "shown while it happens")
+            self.assertEqual(r["_operation"]["verification"], "passed", (kind, r))
+            self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
+        note = self.edit("add_effect", "preview", item_id=i, effects=[{"type": "halftone"}, {"type": "focus_in"}])
+        self.assertIn("halftone, focus_in", str(note["_operation"]["warnings"]))
+
+    def test_creative_guide(self):
+        self.assertIn("Cinematic", self.edit("creative_guide", status=None)["guide"])
+
     def test_edit_rough_cut(self):
         quiet = {"silence_intervals": [{"start": 2.0, "end": 4.0}, {"start": 9.0, "end": None}]}
         self.place()

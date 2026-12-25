@@ -1,6 +1,6 @@
 # Colour grading: how it works, and the looks in this project
 
-A plain guide in three parts: how to grade in DaVinci Resolve, the colour theory behind it, and the twelve looks this
+A plain guide in three parts: how to grade in DaVinci Resolve, the colour theory behind it, and the thirteen looks this
 project can make as `.cube` LUTs.
 
 ## 1. Grading in DaVinci, in the right order
@@ -55,7 +55,7 @@ is exactly what you want for small corrections.
   them light, and `neon_night` lets blue glow.
 - **Black doesn't have to be black.** Raised blacks feel like a memory or an old print. Deep blacks feel serious and sharp.
 
-## 3. The twelve looks
+## 3. The thirteen looks
 
 | Look | Good for | What it does |
 |---|---|---|
@@ -68,6 +68,7 @@ is exactly what you want for small corrections.
 | `dark_steel` | Serious, moody | Deep blacks, quiet greens and blues, warm things stand out |
 | `airy_cool` | Bright travel, cities | Low contrast, clean cool whites |
 | `desert_sun` | Adventure, sea | Golden light against teal |
+| `travel_film` | Travel reels, mixed footage | Cool blacks, cream highlights, teal skies, olive greens |
 | `honey_home` | Sunny rooms | Yellow-gold middle, soft shadows |
 | `product_pop` | Adverts, food | Crisp, full colour, clean white |
 | `mono_film` | Black and white | Deep blacks, light skin, dark skies |

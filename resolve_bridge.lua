@@ -938,7 +938,8 @@ end
 -- ---------- Fusion effects on a clip ----------
 -- Builds one composition as a straight chain MediaIn1 -> nodes -> MediaOut1 from a fixed list of tools. Keys are
 -- { frame, value } or { frame, x, y } counted from the start of the clip.
-local FX = { Transform = true, Blur = true, BrightnessContrast = true, EllipseMask = true }
+local FX = { Transform = true, Blur = true, BrightnessContrast = true, EllipseMask = true, SoftGlow = true, FilmGrain = true,
+             DirectionalBlur = true, Custom = true }
 local FX_PREFIX = "RCE "
 
 local function tools_in(comp)
@@ -1014,7 +1015,7 @@ function OPS.add_fx(a)
     local last = source
     for _, n in ipairs(a.nodes) do
       local tool = build(n)
-      tool:ConnectInput("Input", last)
+      tool:ConnectInput(n.into or "Input", last)  -- Custom calls it Image1
       if n.mask then tool:ConnectInput("EffectMask", build(n.mask)) end
       last = tool
     end
