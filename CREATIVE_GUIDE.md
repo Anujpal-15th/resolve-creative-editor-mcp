@@ -9,7 +9,9 @@ Lessons from real edits made with this connector. Read it before making a reel o
    are, the colour of shadows and highlights, how strong the greens are. Ignore any app screen around the picture.
 3. **Give each shot a job:** opening person, movement, texture, structure, wide view, closing sky. Match footage to the job,
    not to the subject. Look at frames across the whole clip, not only its first one.
-4. **Leave out** adverts, documents and phone numbers in the picture, and anything the user has turned down before. Prefer shots without strangers' faces.
+   **One place or one day beats the prettiest mix.** Unrelated good shots feel random; people, hands, objects and rooms from
+   the same outing tell a story. Look for an album of one trip first, and ask which story the user wants before polishing.
+4. **Leave out** adverts, documents, phone numbers and name signs in the picture, and anything the user has turned down before. Prefer shots without strangers' faces.
    Never place a real person somewhere they were not.
 5. **Pick the song by fit:** quiet over the opening, a rise at the title, loudest at the end, and hits near the cuts. The
    assistant can't hear it, so say so. Check the licence, or cut to a reel's timing so its own sound can be added in the app.
@@ -30,7 +32,9 @@ Vary the lengths. A long calm shot is what makes the fast ones feel fast.
 - A box must be on a **higher track** than the shot it covers. Check a frame while the box is small: a wrong track order hides it silently.
 - A flash is a few frames, on the cut. More than one or two strong ones in a row is tiring, and can harm viewers sensitive to flashing.
 - **Title:** one very heavy word, wide-spaced small lines, everything centred. Darken the picture behind it to about 40 % so
-  white text reads over a bright shirt or sky. Never split a word.
+  white text reads over a bright shirt or sky, and darken behind the small lines too, not only the big word. Never split a word.
+- **Let the effect come from the shot.** Light a drawing up through a luminance mask, or pass light behind someone standing in
+  the dark. An effect that suited the old shot rarely suits its replacement.
 - **Behind a person:** let light through only where the background is dark (a luminance mask), and take the head out with a soft ellipse.
 - Fusion traps: the Custom tool's `sin()` takes **degrees**, and powers are written `a^b`. A picture zoomed inside Fusion keeps the
   parts outside the frame, which reappear when it is made smaller: add a Crop to the frame first.
@@ -53,6 +57,7 @@ Vary the lengths. A long calm shot is what makes the fast ones feel fast.
 - Look at every shot about four times a second before using it: a hand or passer-by can cross it for half a second.
 - Look at one frame at full size: dots, grain and mask edges can't be judged in thumbnails.
 - Confirm there are no gaps or overlaps on each track, and that the last frame is what you meant.
+- Before replacing many shots, keep a copy of the timeline so the earlier version is never lost.
 - Say plainly what was not checked: sound by ear, and playback in real time.
 
 ## Learning from each edit
