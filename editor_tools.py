@@ -145,10 +145,11 @@ TOOLS = [
       {"look": {"type": "string", "enum": [*luts.LOOKS, "all"]}, "pictures": {"type": "array", "items": S, "description": "file paths"},
        "strength": {"type": "number", "description": "0-1, default 1"}, "name": S}),
     T("add_effect", "Movement and effects on one clip through Fusion: push_in, pull_out, pan_left, pan_right, punch_in, shake, vignette, "
-      "blur, focus_in (starts blurred). One movement per clip, plus others. Do it last: move and trim refuse the clip afterwards.",
+      "blur, focus_in (starts blurred), glow, grain, halftone, and accents on a cut: flash, zoom_blur, glitch. box shows the clip small over the track "
+      "below until frame `at`. One movement per clip, plus others. Do it last: move and trim refuse the clip afterwards.",
       {"item_id": S, "effects": {"type": "array", "items": {"type": "object", "properties": {
           "type": {"type": "string", "enum": list(effects.FX_NAMES)}, "amount": {"type": "number", "description": "0-1, default 0.5"},
-          "at": {"type": "integer", "description": "punch_in: frame within the clip"}}, "required": ["type"]}},
+          "at": {"type": "integer", "description": "punch_in, box, flash, zoom_blur, glitch: frame within the clip"}}, "required": ["type"]}},
        "focus": dict(POINT, description="[x, y] a zoom goes towards, 0-1"), "confirm": CONFIRM}, ["item_id", "effects"]),
     T("remove_look", "Undo edit__film_look or edit__grade (what=grade: takes off the look if there is one, otherwise the grade) or edit__add_effect. Refuses grades and "
       "compositions it didn't make, or where anything was added since; changed settings inside an effect are lost with it.",
@@ -164,6 +165,8 @@ TOOLS = [
       "{tool, args}. confirm applies to all of them.",
       {"operations": {"type": "array", "items": {"type": "object", "properties": {"tool": S, "args": {"type": "object"}},
                                                   "required": ["tool"]}}, "confirm": CONFIRM}, ["operations"]),
+    T("creative_guide", "How to make an edit that feels cinematic: choosing shots, rhythm, layers, Fusion, colour and the checks that catch mistakes. "
+      "Read it before making a reel, recreating a reference, or when asked for something amazing.", {}),
     T("audit_log", "Recent changes made through this server.", {"limit": I}),
 ]
 NAMES = {t["name"] for t in TOOLS}
@@ -1412,11 +1415,18 @@ def add_effect(a):
     if not a["effects"] or item["duration"] < 4:
         return _blocked("give at least one effect, on a clip of 4 frames or more")
     try:
-        nodes, view = effects.fx_nodes(a["effects"], item["duration"], focus)
-    except ValueError as exc:
+        size = (1920, 1080)
+        if any(e["type"] == "halftone" for e in a["effects"]):  # round dots, the same size whatever the clip's shape and resolution
+            path, source = _framing_shot(item, detail, clip, 0)
+            os.remove(path)
+            size = tuple(round(v * 1920 / max(source)) for v in source)
+        nodes, view = effects.fx_nodes(a["effects"], item["duration"], focus, size)
+    except (ValueError, RuntimeError, OSError) as exc:
         return _blocked(str(exc))
     last = item["duration"] - 1
-    moments = sorted({0, last // 2, last})
+    starts = {min(last, e["at"] + (e["type"] == "glitch")) for e in a["effects"] if e.get("at") is not None}
+    moments = sorted({0, last // 2, last} | starts)
+    hidden = [e["type"] for e in a["effects"] if e["type"] in (*effects.TIMED, "focus_in")]
     if not a.get("confirm"):
         images = []
         for f in moments:
@@ -1430,12 +1440,14 @@ def add_effect(a):
                 os.remove(path)
         return {**_preview({"item": name, "at": _tc(item["start"]), "effects": a["effects"]}, [
             "do this last: move_item, trim_item and fix_framing refuse a clip with an effect on it until edit__remove_look",
-            "applied before any zoom or position set on the Edit page", "playback may be slow until Resolve has cached it"]), "_images": images}
+            "applied before any zoom or position set on the Edit page", "playback may be slow until Resolve has cached it",
+            *([f"not in these pictures, look at the ones after confirming: {', '.join(hidden)}"] if hidden else []),
+            *(["the track below, around the box, is not in these pictures"] if any(e["type"] == "box" for e in a["effects"]) else [])]), "_images": images}
     snapshot = _backup_first(a, "before effect")
     _b("add_fx", item_id=i, name=a["effects"][0]["type"], nodes=nodes)
     invalidate()
     comps = _b("fx_info", item_ids=[i], frames=moments)[0]["comps"]
-    moving = any("Size" in n.get("keys", {}) or "Size" in n.get("inputs", {}) for n in nodes)
+    moving = any(n["tool"] == "Transform" for n in nodes)  # FilmGrain has a Size too
     ok = len(comps) == 1 and comps[0]["name"].startswith(OURS) and (not moving or all(
         s is not None and abs(s - view(f)[0]) < 0.01 for s, f in zip(comps[0].get("size") or [None] * 3, moments)))
     return _with_real_frames(
@@ -1760,6 +1772,11 @@ def qc_file(a):
     return _op("success", True, warnings=notes, qc=report)
 
 
+def creative_guide(a):
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "CREATIVE_GUIDE.md"), encoding="utf-8") as f:
+        return {"guide": f.read()}
+
+
 def audit_log(a):
     try:
         with open(AUDIT, encoding="utf-8") as f:
@@ -1855,8 +1872,9 @@ HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_ran
             "add_audio_markers": add_audio_markers, "add_captions": add_captions, "export_srt": export_srt,
             "export_timeline": export_timeline, "review_framing": review_framing,
             "fix_framing": fix_framing, "review_color": review_color, "grade": grade, "film_look": film_look, "make_lut": make_lut,
-            "add_effect": add_effect, "remove_look": remove_look, "rough_cut": rough_cut, "qc_file": qc_file, "batch": batch, "audit_log": audit_log}
-READ_ONLY = {"doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file", "review_framing", "review_color"}
+            "add_effect": add_effect, "remove_look": remove_look, "rough_cut": rough_cut, "qc_file": qc_file, "batch": batch, "audit_log": audit_log,
+            "creative_guide": creative_guide}
+READ_ONLY = {"creative_guide", "doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file", "review_framing", "review_color"}
 CONFIRMED = {t["name"] for t in TOOLS if "confirm" in t["inputSchema"]["properties"]}
 DRY_RUN = {t["name"] for t in TOOLS if "dry_run" in t["inputSchema"]["properties"]}
 

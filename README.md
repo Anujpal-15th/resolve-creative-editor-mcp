@@ -14,7 +14,7 @@ It works with the **free version** of Resolve and with **Studio**, through
 
 | | Resolve **free** | Resolve **Studio** |
 |---|---|---|
-| Main tools | `edit__` (32), `legacy__` (29), `media__` (5) | the same, plus all 37 `resolve__` tools |
+| Main tools | `edit__` (33), `legacy__` (29), `media__` (5) | the same, plus all 37 `resolve__` tools |
 | One-time Resolve setting | None | Preferences > General > External scripting using > **Local** |
 | Each time you open Resolve | Run one line in the Console ([step 3](#3-start-the-bridge)) | Nothing for `resolve__`; the line for `edit__` |
 
@@ -154,8 +154,8 @@ Resolve's behaviour.
 | Grade | `edit__copy_grade`, `legacy__set_grade`, `legacy__set_lut` | Grade copy live-tested inside move | Not tested |
 | Framing | `edit__review_framing`, `edit__fix_framing` (zoom, position, level horizon) | Live-tested (720p and 4K clips, 1080p timeline) | Not tested |
 | Colour | `edit__review_color`, `edit__grade`, `edit__remove_look` (CDL in a new colour version) | Live-tested | Not tested |
-| Film looks, LUTs | `edit__film_look`, `edit__make_lut` (twelve looks, or one learned from your pictures; [guide](COLOR_GRADING.md)) | Live-tested | Not tested |
-| Movement, effects | `edit__add_effect` (push, pan, punch, shake, vignette, blur through Fusion) | Movement and vignette live-tested | Not tested |
+| Film looks, LUTs | `edit__film_look`, `edit__make_lut` (thirteen looks, or one learned from your pictures; [guide](COLOR_GRADING.md)) | Live-tested | Not tested |
+| Movement, effects | `edit__add_effect` (push, pan, punch, shake, vignette, blur, box, flash, zoom blur, glitch, halftone, glow, grain through Fusion) | Movement and vignette live-tested; the new effects through the bridge only | Not tested |
 | Rough cut | `edit__rough_cut` (silences, scene changes or your ranges) | Live-tested | Not tested |
 | Markers | `edit__add_markers`, `edit__add_audio_markers` | Live-tested | Not tested |
 | Captions | `edit__add_captions` (exact length Text+ cards) | Live-tested | Not tested |

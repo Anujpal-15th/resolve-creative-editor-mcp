@@ -21,6 +21,8 @@
 - `edit__film_look` (3D LUT) goes on after correcting and matching: one look, one strength per scene. Log and HDR footage
   needs a Color Space Transform first, by hand; such clips are then refused, so the user drags the look on (`edit__make_lut` writes it).
   A second look replaces the first. `COLOR_GRADING.md` explains the looks. Never call a look somebody's own LUT.
+- Read `CREATIVE_GUIDE.md` (`edit__creative_guide`) before making a reel, recreating a reference or being asked for "something amazing".
+  After an edit, fix the tool problems it showed (with a test) or add one general line to the guide. Nothing personal goes in.
 - `edit__add_effect` comes last on a clip: move, trim and reframing refuse it afterwards until `edit__remove_look`.
 - `edit__rough_cut` makes a new timeline. Don't treat every silence it finds as a cut; show the longest pauses first.
 - Prefer `edit__set_enabled` (reversible) over deleting clips.

@@ -1,5 +1,5 @@
 """Colour maths, Fusion recipes and cut ranges. No Resolve; the picture checks need FFmpeg."""
-import os, pathlib, shutil, subprocess, sys, tempfile, unittest
+import os, pathlib, re, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -87,6 +87,48 @@ class Fusion(unittest.TestCase):
             X.fx_nodes([{"type": "push_in"}, {"type": "shake"}], 50)
         with self.assertRaises(ValueError):
             X.fx_nodes([{"type": "punch_in", "at": 500}], 50)
+
+    def test_box_grows_in_steps_to_the_full_picture(self):
+        nodes, view = X.fx_nodes([{"type": "box", "amount": 0.5, "at": 40}], 60)
+        self.assertEqual([view(f)[0] for f in (0, 39, 40, 59)], [0.5, 0.5, 1.0, 1.0])
+        self.assertEqual(nodes[0]["keys"]["Size"], [[0, 0.5], [39, 0.5], [40, 1.0], [59, 1.0]])
+        with self.assertRaises(ValueError):
+            X.fx_nodes([{"type": "box"}, {"type": "push_in"}], 60)
+
+    def test_accents_end_inside_the_clip(self):
+        for kind in ("flash", "zoom_blur", "glitch"):
+            for frames in (4, 5, 12, 90):
+                node, = X.fx_nodes([{"type": kind}], frames)[0]
+                for keys in node["keys"].values():
+                    at = [k[0] for k in keys]
+                    self.assertTrue(at == sorted(set(at)) and 0 <= at[0] and at[-1] < frames, (kind, frames, at))
+                name = {"flash": "Brightness", "zoom_blur": "Length", "glitch": "NumberIn1"}[kind]
+                self.assertEqual(node["keys"][name][-1][1], 0, "gone at the end")
+        with self.assertRaises(ValueError):
+            X.fx_nodes([{"type": "glitch", "at": 90}], 90)
+
+    def test_box_shrinks_the_finished_picture(self):
+        for kind in ("halftone", "glitch", "flash", "vignette"):
+            self.assertEqual(X.fx_nodes([{"type": "box"}, {"type": kind}], 60)[0][-1]["tool"], "Transform", kind)
+
+    def test_timing_is_used_or_refused(self):
+        for kind in ("flash", "zoom_blur"):
+            node, = X.fx_nodes([{"type": kind, "at": 40}], 90)[0]
+            (keys,) = node["keys"].values()
+            self.assertEqual([k[0] for k in keys][:2], [39, 40])
+            self.assertEqual((keys[0][1], keys[-1][1]), (0, 0))
+        for kind in ("push_in", "grain", "vignette"):
+            with self.assertRaises(ValueError):
+                X.fx_nodes([{"type": kind, "at": 5}], 90)
+
+    def test_dots_are_round_on_vertical_clips(self):
+        node, = X.fx_nodes([{"type": "halftone"}], 30, size=(1080, 1920))[0]
+        self.assertIn("x*1080+y*1920", node["inputs"]["RedExpression"])
+
+    def test_fusion_angles_are_degrees(self):
+        node, = X.fx_nodes([{"type": "halftone"}], 30)[0]
+        step = float(re.search(r"x\*1920\+y\*1080\)\*([\d.]+)", node["inputs"]["RedExpression"]).group(1))
+        self.assertTrue(8 < 360 / step < 40, "dots a few pixels apart, not blobs")
 
 
 class Cuts(unittest.TestCase):
