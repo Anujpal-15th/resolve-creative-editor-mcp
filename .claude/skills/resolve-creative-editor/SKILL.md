@@ -22,6 +22,7 @@ Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? Th
 | Item ids, speed, fades, whether a clip has an effect | `edit__inspect_range`, `details=true`; take start and end from the summary |
 | Is a clip graded? | `edit__review_color` |
 | What was done here earlier, with which settings | `edit__audit_log` (raise `limit`) |
+| Open another project | `legacy__list_projects`, then `legacy__open_project` when the user asks for it (it saves the open one first) |
 | Start from a folder | `media__make_contact_sheet` per file, `legacy__import_media`, `legacy__create_timeline`, `edit__place_clips` |
 | Cut | `edit__trim_item`, `edit__move_item`; pauses: `edit__rough_cut` (makes a new timeline) |
 | Hide a clip | `edit__set_enabled` (reversible; prefer it to deleting) |

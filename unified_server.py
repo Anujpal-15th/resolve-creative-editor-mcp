@@ -29,7 +29,7 @@ PINNED_COMMIT = "8f9e488a1be0d1bd8be418cc4243b695781061cd"
 OFFLINE_UPSTREAM = {"knowledge", "media_analysis", "setup"}
 # Legacy tools that destroy work or start long jobs need an explicit confirm=true.
 GUARDED_LEGACY = {"delete_items", "start_render"}
-READ_ONLY_LEGACY = {"get_state", "list_timelines", "list_media", "list_timeline_items", "list_markers", "probe_color",
+READ_ONLY_LEGACY = {"get_state", "list_projects", "list_timelines", "list_media", "list_timeline_items", "list_markers", "probe_color",
                     "export_frame", "list_render_presets", "render_status", "goto_timecode", "open_page"}
 INSTRUCTIONS = """Controls DaVinci Resolve. On free Resolve use edit__ (preferred) and legacy__; resolve__ timeline tools need Studio.
 Start with edit__timeline_summary (the user may have edited by hand), then edit__inspect_range for the part you will change.

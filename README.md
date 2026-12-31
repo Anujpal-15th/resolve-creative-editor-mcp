@@ -221,7 +221,7 @@ Resolve's behaviour.
 
 | Problem | Fix |
 |---|---|
-| `Bridge not running` | Repeat [step 3](#3-start-the-bridge). The bridge stops when Resolve closes. |
+| `Bridge not running` | Repeat [step 3](#3-start-the-bridge). The bridge stops when Resolve closes. If it is running, the PC may be too busy (Resolve still loading a project): wait and try again. |
 | `Another session is using the Resolve bridge` | Another MCP client is mid-request. Wait for it, or close that client. |
 | `Resolve did not answer ... may still finish it` | Look at the timeline before retrying, or the edit may happen twice. |
 | `SCRIPTING_UNAVAILABLE` from `resolve__` tools | On free, use `edit__` tools. On Studio, set External scripting to Local and restart Resolve. |

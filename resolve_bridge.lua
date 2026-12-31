@@ -1203,6 +1203,24 @@ function OPS.add_title_cards(a)
   return { placed = out }
 end
 
+function OPS.list_projects()
+  return { open = proj():GetName(), projects = each(resolve:GetProjectManager():GetProjectListInCurrentFolder()) }
+end
+
+-- Saves the open project first: Resolve closes it when it opens another.
+function OPS.open_project(a)
+  local pm = resolve:GetProjectManager()
+  local here = pm:GetCurrentProject()
+  if here and here:GetName() == a.name then return { project = a.name, already_open = true } end
+  local found = false
+  for _, n in ipairs(each(pm:GetProjectListInCurrentFolder())) do if n == a.name then found = true end end
+  if not found then error("no project named " .. tostring(a.name) .. " in the Project Manager's current folder", 0) end
+  if here and not pm:SaveProject() then error("could not save the open project, so nothing was opened", 0) end
+  local p = pm:LoadProject(a.name)
+  if not p then error("Resolve could not open " .. tostring(a.name) .. " (open somewhere else, or a message box in Resolve?)", 0) end
+  return { project = proj():GetName() }
+end
+
 -- Saves the open project first: Resolve closes it when it makes a new one.
 function OPS.create_project(a)
   local pm = resolve:GetProjectManager()
