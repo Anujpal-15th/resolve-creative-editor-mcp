@@ -49,8 +49,8 @@ TOOLS = [
     T("timeline_summary", "Compact health check of the current timeline: per-track counts, gaps, overlaps, "
       "transitions and reused source clips, with timecodes. Run before editing. limit caps listed issues.",
       {"limit": I}),
-    T("inspect_range", "Items between two points (frames or timecodes). details=true adds grade, transform, "
-      "fades, speed and markers per item.", {"start": WHEN, "end": WHEN, "details": B}, ["start", "end"]),
+    T("inspect_range", "Items between two points (frames or timecodes). details=true adds speed, fades, "
+      "changed transform and audio settings, links and the number of Fusion compositions. For grades use review_color.", {"start": WHEN, "end": WHEN, "details": B}, ["start", "end"]),
     T("find_media", "Search the media pool by name. Returns id, name, frames, fps.", {"query": S, "limit": I}),
     T("snapshot_timeline", "Duplicate the current timeline as a timestamped backup and stay on the original.",
       {"label": S}),

@@ -141,9 +141,13 @@ class Skill(unittest.TestCase):
         import re
         text = (pathlib.Path(E.__file__).parent / ".claude/skills/resolve-creative-editor/SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\nname: resolve-creative-editor\ndescription: "))
-        used = re.findall(r"`(edit|legacy)__(\w+)", text)
+        import unified_server as U
+        media = {t["name"] for t in U._media_tools()}
+        real = media | {"edit__" + n for n in E.NAMES} | {
+            "legacy__" + t["name"] for t in M.TOOLS if "media__" + t["name"] not in media}
+        used = set(re.findall(r"\b(?:edit|legacy|media)__\w+", text))
         self.assertTrue(used)
-        self.assertEqual({n for _, n in used} - E.NAMES - {t["name"] for t in M.TOOLS}, set())
+        self.assertEqual(used - real, set())
 
 
 class Doctor(unittest.TestCase):
