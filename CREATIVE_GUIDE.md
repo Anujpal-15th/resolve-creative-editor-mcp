@@ -60,6 +60,17 @@ Vary the lengths. A long calm shot is what makes the fast ones feel fast.
 - Before replacing many shots, keep a copy of the timeline so the earlier version is never lost.
 - Say plainly what was not checked: sound by ear, and playback in real time.
 
+## Long game recordings, funny or scary
+- **Find the moments from pictures first.** One small picture per keyframe, brightened, shows hours of play in a few sheets; then
+  look four times a second around each find. Loudness peaks help, but the scariest scenes can be almost silent.
+- Speech recognition on several people over game sound invents text. Never caption or quote from it unchecked.
+- Look for calls, chats and desktops in the recording and keep them out.
+- **Give it a running joke:** a made-up rule on a black card, the rule being broken, the result, a counter. The dry caption comes just
+  after the picture, never before it. Silence or a calm shot before a scare makes it land.
+- Memes last 0.5-2.5 seconds. Use public domain or CC0 pictures and sounds; famous meme clips and songs usually belong to someone.
+- Turn each scene's own sound up or down to one level first, then keep music well under it, and add up the peaks to check for clipping.
+- Zoom in on small on-screen text that carries the joke, and keep captions off name tags and the game's own messages.
+
 ## Learning from each edit
 Note what went wrong and why. Fix the tool if the tool was at fault, with a test; otherwise add a line here. Write the general
 lesson only: never footage, frames, song or project names, folders, or anything about the person.

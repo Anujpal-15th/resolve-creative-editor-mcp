@@ -482,6 +482,7 @@ def place_clips(a):
             return _blocked(f"{clip['name']}: {missing}")
         plan.append({"clip": clip["id"], "name": clip["name"], "lands_on": sorted(has), "start_frame": first, "end_frame": last,
                      "record_frame": record, "track_index": track, "media_type": spec.get("media_type"),
+                     "still": clip.get("type") == "Still",  # placed inside a small timeline of its own, so its name differs
                      "at": _tc(record), "frames": length})
     if not a.get("confirm"):
         return _preview(plan, warnings)
@@ -489,7 +490,7 @@ def place_clips(a):
                                                   "media_type") if p[k] is not None} for p in plan])
     invalidate()
     landed = sum(1 for p in plan if all(any(x["start"] == p["record_frame"] and x["track"] == p["track_index"]
-                                            and x["name"] == p["name"] and x["track_type"] == kind for x in _items())
+                                            and (p["still"] or x["name"] == p["name"]) and x["track_type"] == kind for x in _items())
                                         for kind in p["lands_on"]))
     return _op("success" if landed == len(plan) else "partial", landed == len(plan), {"clips_placed": landed})
 

@@ -450,6 +450,37 @@ function OPS.create_timeline(a)
   return { name = t:GetName() }
 end
 
+-- Resolve may switch to a timeline it just made again a moment later, so make sure we are back on ours.
+local function back_to(target)
+  for _ = 1, 6 do
+    proj():SetCurrentTimeline(target)
+    sleep(0.3)
+    if tl():GetName() == target:GetName() then return end
+  end
+end
+
+-- Resolve gives every picture its default length and has no call to trim it, so put it in a small timeline of its own,
+-- which can be placed at any length.
+local function still_timeline(clip, frames)
+  local target, inner = tl(), nil
+  local name = clip:GetName():gsub("[^%w%._%- ]", "_")
+  for n = 1, 200 do
+    inner = pool():CreateEmptyTimeline(n == 1 and "Still " .. name or "Still " .. name .. " " .. n)
+    if inner then break end
+  end
+  if not inner then error("could not create a timeline for " .. clip:GetName(), 0) end
+  proj():SetCurrentTimeline(inner)
+  local item = inner:GetMediaPoolItem()
+  for _ = 1, 100 do
+    if inner:GetEndFrame() - inner:GetStartFrame() >= frames then break end
+    if #each(pool():AppendToTimeline({ { mediaPoolItem = clip, startFrame = 0, endFrame = 1, mediaType = 1 } })) == 0 then break end
+  end
+  local long_enough = inner:GetEndFrame() - inner:GetStartFrame() >= frames
+  back_to(target)
+  if not item or not long_enough then error("could not hold " .. clip:GetName() .. " for " .. frames .. " frames", 0) end
+  return item
+end
+
 function OPS.append_clips(a)
   if type(a.clips) ~= "table" or #a.clips == 0 then
     error("clips must be a non-empty array", 0)
@@ -476,7 +507,8 @@ function OPS.append_clips(a)
     if finish <= first or finish ~= math.floor(finish) then
       error("clips[" .. index .. "].end_frame is an exclusive bound and must be an integer > start_frame", 0)
     end
-    if total_frames and finish > total_frames then
+    local still = props["Type"] == "Still"
+    if total_frames and finish > total_frames and not still then
       error("clips[" .. index .. "] exclusive end_frame exceeds source duration (" .. total_frames .. " frames)", 0)
     end
     local d = { mediaPoolItem = c, startFrame = first, endFrame = finish }
@@ -501,7 +533,14 @@ function OPS.append_clips(a)
       end
       d.mediaType = media_type
     end
+    if still then
+      if (d.trackIndex or 1) > tl():GetTrackCount("video") then error("video track " .. d.trackIndex .. " does not exist", 0) end
+      d.startFrame, d.endFrame, d.mediaType, d.still = 0, finish - first, 1, c
+    end
     list[#list + 1] = d
+  end
+  for _, d in ipairs(list) do  -- only once every clip in the request has been checked
+    if d.still then d.mediaPoolItem, d.still = still_timeline(d.still, d.endFrame), nil end
   end
   local appended = pool():AppendToTimeline(list)
   if not appended then error("Resolve AppendToTimeline returned no result; a message box may be open in Resolve", 0) end
@@ -1193,11 +1232,7 @@ function OPS.add_title_cards(a)
       out[#out + 1] = item_info(placed[1], "video", a.track_index)
     end
   end)
-  for _ = 1, 6 do  -- Resolve may switch to the last card's timeline again a moment later
-    p:SetCurrentTimeline(target)
-    sleep(0.3)
-    if p:GetCurrentTimeline():GetName() == target:GetName() then break end
-  end
+  back_to(target)
   mp:SetCurrentFolder(previous)
   if not ok then return { placed = out, error = tostring(err) } end
   return { placed = out }

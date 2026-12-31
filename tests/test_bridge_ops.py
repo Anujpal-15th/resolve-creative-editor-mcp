@@ -152,6 +152,14 @@ class On211(unittest.TestCase):
         items = self.legacy("list_timeline_items", track_type="video")
         self.assertEqual([(x["track"], x["start"], x["duration"]) for x in items], [(2, START, 30)])
         self.legacy("append_clips", clips=[{"clip": "a.mp4", "end_frame": 999}], error="exceeds source")
+        before = self.legacy("get_state")["timeline"]
+        photos = self.legacy("append_clips", clips=[  # a picture can be held for any length, short or long, more than once
+            {"clip": "photo.jpg", "end_frame": n, "record_frame": START + at, "track_index": 2, "media_type": 1}
+            for n, at in ((90, 100), (400, 200))])
+        self.assertEqual([(x["start"], x["duration"]) for x in photos], [(START + 100, 90), (START + 200, 400)])
+        self.assertEqual(self.legacy("get_state")["timeline"], before)
+        self.legacy("append_clips", clips=[{"clip": "photo.jpg", "end_frame": 90, "track_index": 9}], error="does not exist")
+        self.legacy("delete_items", item_ids=[x["id"] for x in photos])
         self.legacy("delete_items", item_ids=[items[0]["id"]])
         self.assertEqual(self.legacy("list_timeline_items", track_type="video"), [])
 

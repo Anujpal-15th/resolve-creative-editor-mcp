@@ -27,7 +27,8 @@ function Folder:GetSubFolderList() return list(self.subs) end
 local function new_folder(name) return setmetatable({ name = name, clips = {}, subs = {} }, Folder) end
 local root = new_folder("Master")
 local current_folder = root
-root.clips = { new_clip("a.mp4", 300, "30", "C:\\v\\a.mp4"), new_clip("slow.mp4", 300, "15", "C:\\v\\slow.mp4") }
+root.clips = { new_clip("a.mp4", 300, "30", "C:\\v\\a.mp4"), new_clip("slow.mp4", 300, "15", "C:\\v\\slow.mp4"), new_clip("photo.jpg", 1, "30", "C:\\v\\photo.jpg") }
+root.clips[3].kind = "Still"
 
 local Tool = class()
 Tool.ID = "TextPlus"
@@ -240,6 +241,7 @@ function Pool:AppendToTimeline(specs)
   for _, s in ipairs(specs) do
     local start, track = s.recordFrame or t:GetEndFrame(), s.trackIndex or 1
     local duration = math.floor((s.endFrame - s.startFrame) * 30 / tonumber(s.mediaPoolItem.fps) + 0.5)
+    if s.mediaPoolItem.kind == "Still" then duration = 150 end  -- like Resolve: always the default still length
     local made = {}
     for i, kind in ipairs({ "video", "audio" }) do
       if not s.mediaType or s.mediaType == i then
