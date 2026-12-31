@@ -136,6 +136,16 @@ class Schemas(unittest.TestCase):
             self.assertEqual(read - set(E.SCHEMAS[tool]["properties"]) - {"backup"}, set(), tool)
 
 
+class Skill(unittest.TestCase):
+    def test_skill_names_only_real_tools(self):
+        import re
+        text = (pathlib.Path(E.__file__).parent / ".claude/skills/resolve-creative-editor/SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\nname: resolve-creative-editor\ndescription: "))
+        used = re.findall(r"`(edit|legacy)__(\w+)", text)
+        self.assertTrue(used)
+        self.assertEqual({n for _, n in used} - E.NAMES - {t["name"] for t in M.TOOLS}, set())
+
+
 class Doctor(unittest.TestCase):
     """Resolve's Lua os.getenv("USERPROFILE") is not guaranteed to read a non-ASCII profile path the way
     Python does, so doctor() should say so instead of just failing silently when the bridge never connects."""
