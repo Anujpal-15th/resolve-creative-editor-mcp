@@ -40,4 +40,19 @@ class GatewayTests(unittest.TestCase):
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 if stream: stream.close()
 
+    def test_legacy_text_names_tools_that_exist(self):
+        sys.path.insert(0,str(ROOT))
+        import unified_server
+        gateway=unified_server.Gateway()
+        gateway.legacy=unified_server.Child("legacy",[],ROOT)
+        gateway.legacy.tools=[{"name":"hello","description":"Says hello."}]
+        for mode,prefix in (("offline","edit__"),("all","resolve__")):
+            gateway.upstream_mode=mode
+            text=next(t for t in gateway.tools_list()["tools"] if t["name"]=="legacy__hello")["description"]
+            self.assertIn(f"prefer the matching {prefix} tool",text)
+            self.assertIn("Says hello.",text)
+        gateway.upstream_mode="offline"
+        text=next(t for t in gateway.tools_list()["tools"] if t["name"]=="legacy__hello")["description"]
+        self.assertNotIn("resolve__",text)  # those tools are hidden on free Resolve
+
 if __name__=="__main__": unittest.main()
