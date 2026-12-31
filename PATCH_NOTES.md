@@ -7,7 +7,7 @@
   of what began and ended, and a timeline that belongs to a running production is closed to everybody else.
 - **Fixed in the plan runner:** a step that failed halfway was offered for another try and could be done twice; it is now `unknown` until somebody has looked. A step
   that never reached Resolve is tried once more. A planned `dry_run` counted as done. A partly done step counted as done.
-- A preview counts only for the timeline as it was then: any change in between asks for a new one. After `action=pause` the next run makes a new backup.
+- A preview counts only while the clips stay as they were: one added, removed, moved or trimmed in between asks for a new preview. After `action=pause` the next run makes a new backup.
 - `create__critique` with a studio project uses the limits of that kind of piece: a documentary may open slowly, a reel may not.
 - Sessions started before this version don't know the lock. Restart them.
 - **Tested** on the fake Resolve only. **Not live-tested.**

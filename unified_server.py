@@ -279,10 +279,18 @@ class Gateway:
     def _door(name: str, on_timeline: bool):
         """One change at a time, and none on a timeline a studio production works on."""
         from creative import executor
-        where = None
-        if on_timeline and executor.floors():  # asking which timeline is open costs a bridge call, so only when it matters
+
+        def where() -> str | None:
+            held = executor.floors() if on_timeline else []
+            if not held:  # asking which timeline is open costs a bridge call, so only when it matters
+                return None
             import editor_tools
-            where = editor_tools.here()
+            try:
+                return editor_tools.here()
+            except ConnectionError as exc:
+                names = ", ".join(f"{h['name']!r} ({h['production']})" for h in held)
+                raise executor.Refused(f"nothing was changed. A studio production holds a timeline: {names}. Which timeline is open can't be told without the bridge. "
+                                       "Start the bridge, or give the timeline back with create__studio action=pause") from exc
         return executor.door(name, where, needs_floor=on_timeline)
 
     def tools_list(self) -> dict[str, Any]:

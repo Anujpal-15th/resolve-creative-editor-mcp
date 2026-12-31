@@ -48,11 +48,22 @@ def never_ran(op, args):
         _inside[-1]["sent"] -= 1
 
 
+def _unusable(exc):
+    return Refused(f"nothing was changed: {store.path()} can't be used ({exc}). If it stays like this, close all assistants and rename that file; "
+                   "lessons and projects in it are then no longer found")
+
+
+def doubt():
+    """A change inside a larger one may be half done, whatever the larger one answers."""
+    if _inside:
+        _inside[-1]["doubt"] = True
+
+
 def _end(entry, status, reason=""):
     def edit(docs):
         # Newest first is not known here, so sort by time; unknown entries stay until somebody settles them.
         old = sorted((d for d in docs.values() if d["status"] not in ("started", "unknown")), key=lambda d: d["at"])[:-KEEP]
-        return [{**{k: v for k, v in entry.items() if k != "sent"}, "status": status, "reason": str(reason)[:300], "ended": time.time()}], [d["id"] for d in old], None
+        return [{**{k: v for k, v in entry.items() if k not in ("sent", "doubt", "waited")}, "status": status, "reason": str(reason)[:300], "ended": time.time()}], [d["id"] for d in old], None
     try:
         store.change("write", edit)
     except sqlite3.Error as exc:  # the change itself is over: an error here would invite doing it again. The entry stays open, so the next change reports it.
@@ -68,17 +79,22 @@ def _begin(tool, where, by):
     try:
         store.change("write", edit)
     except sqlite3.Error as exc:
-        raise Refused(f"nothing was changed: the journal in {store.path()} can't be written ({exc}). If it stays like this, close all assistants and rename that file; "
-                      "lessons and projects in it are then no longer found") from exc
+        raise _unusable(exc) from exc
     return {**entry, "sent": 0}
 
 
 def floor(where):
-    return store.get("floor", where) if where else None
+    try:
+        return store.get("floor", where) if where else None
+    except sqlite3.Error as exc:
+        raise _unusable(exc) from exc
 
 
 def floors():
-    return store.every("floor")
+    try:
+        return store.every("floor")
+    except sqlite3.Error as exc:
+        raise _unusable(exc) from exc
 
 
 def take_floor(where, production, name):
@@ -112,16 +128,21 @@ def check_floor(where):
 
 @contextlib.contextmanager
 def door(tool, where=None, needs_floor=True):
-    """Inside another door this only checks the floor. The result is told with entry['status'] and entry['reason']; an exception decides by itself."""
-    if needs_floor:
+    """Inside another door this only checks the floor. The result is told with entry['status'] and entry['reason']; an exception decides by itself.
+    where: "project / timeline", or a function that finds out; it is asked once nobody else can change anything any more."""
+    if needs_floor and not callable(where):
         check_floor(where)
     if _inside:
         yield {}  # the outer door keeps the journal
         return
+    began = time.monotonic()
     with M._file_lock("edit.lock", WAIT, "Another session is changing the timeline; nothing was changed. Try again when it has finished."):
+        waited = time.monotonic() - began > 0.04  # the lock is retried every 0.05 s
+        where = where() if callable(where) else where
         if needs_floor:
             check_floor(where)  # somebody may have taken it while we waited
         entry = _begin(tool, where, _acting[-1] if _acting else None)
+        entry["waited"] = waited  # what the caller read before is old
         _inside.append(entry)
         try:
             yield entry
@@ -130,6 +151,7 @@ def door(tool, where=None, needs_floor=True):
             raise
         else:
             status = {"started": "done", "failed": "unknown" if entry["sent"] else "failed"}.get(entry["status"], entry["status"])
+            status = "unknown" if entry.get("doubt") else status
             _end(entry, status, entry.get("reason") or "")
         finally:
             _inside.pop()
@@ -147,11 +169,15 @@ def unknown(where=None):
     return [d for d in store.every("write") if d["status"] == "unknown" and (where is None or d["where"] in (where, None))]
 
 
+def still():
+    """Holds the timeline still for somebody who is judging it: refused while a change is running."""
+    return M._file_lock("edit.lock", WAIT, "A change is running right now, so nothing is in doubt yet; nothing was settled. Try again when it has finished.")
+
+
 def settle(where=None):
-    """Somebody looked at the timeline: the open questions about it are closed."""
+    """Somebody looked at the timeline: the open questions about it are closed. Call it inside still()."""
     def edit(docs):
-        # with the lock held nothing is running, so "started" means the program died in it
+        # with the timeline held still nothing is running, so "started" means the program died in it
         seen = [{**d, "status": "settled"} for d in docs.values() if d["status"] in ("unknown", "started") and (where is None or d["where"] in (where, None))]
         return seen, [], len(seen)
-    with M._file_lock("edit.lock", WAIT, "Another session is changing the timeline; try again when it has finished."):
-        return store.change("write", edit)
+    return store.change("write", edit)

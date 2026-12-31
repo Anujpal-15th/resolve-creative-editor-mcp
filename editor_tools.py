@@ -260,7 +260,10 @@ def _b(op, **args):
         executor.never_ran(op, args)
         raise
     if not res.get("ok"):
-        raise RuntimeError(res.get("error", "bridge error"))
+        said = res.get("error", "bridge error")
+        if said.startswith("timeline item not found"):  # the bridge looks clips up before it touches anything
+            executor.never_ran(op, args)
+        raise RuntimeError(said)
     return res.get("result")
 
 
@@ -2130,10 +2133,13 @@ def batch(a):
     results = []
     for o in ops:
         args = dict(o.get("args") or {}, confirm=True, backup=False)
+        before = executor.sent()
         try:
             r = run(o["tool"], args)
         except Exception as exc:  # earlier steps are already applied, so report them and the backup
             r = _op("failed", reason=f"{type(exc).__name__}: {exc}")
+            if executor.half_done(exc, executor.sent() - before):
+                executor.doubt()
         status = r.get("_operation", {}).get("status", "success")
         results.append({"tool": o["tool"], "status": status, "reason": r.get("reason")})
         if status in ("failed", "blocked"):
@@ -2230,6 +2236,8 @@ def run(name, args):
     try:
         previewing = (name in CONFIRMED and not args.get("confirm")) or (name in DRY_RUN and args.get("dry_run"))
         with contextlib.nullcontext({}) if previewing else executor.door("edit__" + name, here, needs_floor=name not in ("export_timeline", "snapshot_timeline")) as entry:
+            if entry.get("waited"):  # another session was changing things; check against what is there now
+                invalidate()
             result = _run_step(name, args)
             status = result.get("_operation", {}).get("status") if isinstance(result, dict) else None
             if status in ("blocked", "failed", "partial"):

@@ -173,7 +173,7 @@ editor, music director, sound designer, Fusion artist, colorist, capability engi
 - **Side by side where possible.** The board says which tasks don't depend on each other. On a small computer (under 12 GB of memory) at most three run at once, and only one that
   works through whole files.
 - **One way to the timeline.** Specialists hand in reports and wanted changes. After somebody else has reviewed them, `action=run` previews them and then makes them, with one
-  backup. Meanwhile other tools can't change that timeline, until `action=pause` or `finish`.
+  backup. Meanwhile other tools can't change that timeline, until `action=pause` or `finish`. On Studio, `resolve__` changes then need the bridge running, so the timeline can be checked.
 - **Nothing twice.** A step that never reached Resolve is tried once more. One that may be half done stops the work until somebody has looked (`action=settle`).
 - **Reviews.** The final reviewer answers every question with evidence; a failed one goes back to whoever can repair it. After three failures you are asked.
 - **Any assistant.** The studio calls no AI model itself. One assistant can play every part, or several can claim tasks. It can't make your assistant start helpers.

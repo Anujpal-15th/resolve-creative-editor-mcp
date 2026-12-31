@@ -1,4 +1,5 @@
 """The studio: which kind of piece, who does what, and that nothing reaches the timeline except through the one executor."""
+import contextlib
 import json
 import os
 import pathlib
@@ -6,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -58,7 +60,7 @@ class Board(unittest.TestCase):
         for name, r in d["roles"].items():
             self.assertEqual([t for t in r["tools"] if t not in have], [], name)
             self.assertEqual([t for t in r["topics"] if t not in tools.library.TOPICS], [], name)
-            self.assertEqual([t for t in r["tools"] if t.startswith("legacy__") and t[8:] not in tools.HANDS], [], name)
+            self.assertEqual([t for t in r["tools"] if t.startswith("legacy__") and t[8:] not in studio.HANDS], [], name)
         self.assertEqual(len(d["roles"]), 11)
 
     def test_every_kind_is_recognised_and_gets_its_own_crew(self):
@@ -165,6 +167,33 @@ class Board(unittest.TestCase):
         self.call(action="claim", id=i, task="quality", worker="fresh")
         self.assertIn("finish", self.call(action="submit", id=i, task="quality", worker="fresh", report=REPORT, checks=good)["next"])
         self.assertEqual(len(self.call(action="finish", id=i, lessons=[LESSON])["learned"]), 1)
+
+    def test_own_kinds_that_could_never_finish_are_refused(self):
+        d = studio.data()
+        d["profiles"]["general"]["tasks"].append(studio._new("deliver", "story_writer", "write the description", ["quality"]))
+        d["roles"]["video_editor"]["tools"].append("legacy__add_marker")
+        said = " ".join(studio.faults(d))
+        self.assertIn("quality must come after deliver", said)
+        self.assertIn("can't run legacy__add_marker", said)
+
+    def test_one_need_said_twice_waits_once(self):
+        i = self.open("a careful edit")
+        self.to_the_cut(i)
+        self.call(action="claim", id=i, task="cut", worker="ed")
+        needs = ["holographic smell projection", "holographic smell projection over the crowd"]
+        b = self.call(action="submit", id=i, task="cut", worker="ed", report=REPORT, changes=[{**clip(0), "needs": needs}])
+        self.call(action="review", id=i, task="cut", verdict="good", reason="fits the brief", worker="chief")
+        capabilities.solved(store.every("gap")[0]["id"], "a new recipe", "tests/test_x.py proves that it shows")
+        self.do(i, next(t["id"] for t in b["claim_now_in_parallel"] if t["role"] == "capability_engineer"))
+        self.assertEqual(self.call(action="board", id=i)["to_run"], ["cut"])
+
+    def test_nobody_who_ever_made_a_part_gives_the_last_word(self):
+        i = self.open("a careful edit")
+        for t in ("look", "idea", "cut", "sound", "colour"):
+            self.do(i, t)
+        self.call(action="reopen", id=i, task="cut", reason="one shot too long")
+        self.do(i, "cut", worker="bob")
+        self.assertIn("must not have made", self.call(action="claim", id=i, task="quality", worker="w-cut")["reason"])
 
     def test_reopening_a_part_makes_a_running_review_void(self):
         i = self.open("a careful edit")
@@ -350,6 +379,111 @@ class OneDoor(unittest.TestCase):
         self.assertIn("sent back", r["_operation"]["warnings"][0])
         self.assertEqual([s["status"] for s in projects.load(i)["plan"]], ["done", "done", "skipped"])
 
+    def elsewhere(self, work):
+        """Runs work() as if in another program: it waits for the lock, and is not inside our door."""
+        out = []
+
+        def go():
+            with mock.patch.object(executor, "WAIT", 0.2):
+                try:
+                    out.append(work())
+                except Exception as exc:
+                    out.append(exc)
+        th = threading.Thread(target=go)
+        th.start(), th.join(20)
+        return out[0]
+
+    def test_a_running_step_cannot_be_settled(self):
+        i = self.cut(clip(0))
+        self.call(action="run", id=i)
+        real, said = tools._do_step, []
+
+        def meanwhile(s):
+            said.append(self.elsewhere(lambda: studio.settle(i, 1, False, "not there", None)))
+            said.append(projects.load(i)["plan"][0]["status"])
+            return real(s)
+        with mock.patch.object(tools, "_do_step", meanwhile):
+            self.assertEqual(self.call(action="run", id=i, confirm=True)["_operation"]["status"], "success")
+        self.assertIsInstance(said[0], ConnectionError)
+        self.assertEqual(said[1], "unknown")  # refused before it touched the step, not after
+        self.assertEqual(projects.load(i)["plan"][0]["status"], "done")
+
+    def test_pictures_of_a_half_done_step_reach_the_assistant(self):
+        import unified_server
+        i = self.cut(clip(0))
+        self.call(action="run", id=i)
+        half = E._op("partial", False, {}, _images=[{"label": "now", "data": b"jpeg"}])
+        with mock.patch.dict(E.HANDLERS, {"place_clips": lambda a: dict(half)}):
+            r = unified_server._run_edit_tool("studio", {"action": "run", "id": i, "confirm": True}, True)
+        self.assertIn("steps_in_doubt", r["content"][0]["text"])
+        self.assertEqual(r["content"][2]["type"], "image")
+
+    def test_a_run_that_never_got_the_lock_keeps_nobody_out(self):
+        i = self.cut(clip(0))
+        self.call(action="run", id=i)
+        with executor.still(), mock.patch.object(executor, "WAIT", 0.2), self.assertRaises(ConnectionError):
+            self.call(action="run", id=i, confirm=True)
+        self.assertEqual(executor.floors(), [])
+
+    def test_the_next_worker_hears_what_is_already_there(self):
+        i = self.cut(clip(0), clip(30))
+        self.call(action="run", id=i)
+        self.call(action="run", id=i, confirm=True)
+        self.call(action="review", id=i, task="cut", verdict="again", reason="step 2 lands on step 1", worker="chief")
+        got = self.call(action="claim", id=i, task="cut", worker="new")
+        self.assertEqual([s["n"] for s in got["already_on_the_timeline"]], [1])
+
+    def test_a_timeout_inside_a_batch_leaves_a_question(self):
+        real = M.call_bridge
+
+        def slow(op, args, **kw):
+            r = real(op, args, **kw)
+            if op == "append_clips":
+                raise TimeoutError("no answer")
+            return r
+        with mock.patch.object(M, "call_bridge", slow):
+            r = E.run("batch", {"operations": [{"tool": "place_clips", "args": clip(0)["args"]}], "confirm": True})
+        self.assertEqual(r["_operation"]["status"], "partial")
+        self.assertEqual([w["tool"] for w in executor.unknown()], ["edit__batch"])
+
+    def test_loudness_stopped_by_a_peak_is_done_and_a_wrong_id_is_no_question(self):
+        with mock.patch.object(E, "run", return_value=E._op("partial", True, {}, ["stopped by a peak"])):
+            self.assertEqual(tools._do_step({"tool": "edit__normalize_audio", "args": {}})[:2], ("done", "stopped by a peak"))
+        with self.assertRaisesRegex(RuntimeError, "not found"):
+            E.run("set_enabled", {"item_ids": ["gone"], "enabled": False})
+        self.assertEqual(executor.unknown(), [])
+
+    def test_a_clip_placed_while_we_waited_is_seen(self):
+        lock, args = M._file_lock, {**clip(0)["args"], "confirm": True}
+
+        @contextlib.contextmanager
+        def late(name, wait, busy):
+            with lock(name, wait, busy):
+                if name == "edit.lock":  # another session finished just before we got in
+                    time.sleep(0.05)
+                    M.call_bridge("append_clips", {"clips": [{"clip": "a.mp4", "start_frame": 0, "end_frame": 60, "record_frame": START}]})
+                yield
+        with mock.patch.object(M, "_file_lock", late):
+            self.assertIn("overwrite", E.run("place_clips", args)["reason"])
+        self.assertEqual(self.video(), [0])
+
+    def test_legacy_change_that_waited_meets_the_new_floor(self):
+        import unified_server
+        lock = M._file_lock
+
+        @contextlib.contextmanager
+        def late(name, wait, busy):
+            with lock(name, wait, busy):
+                if name == "edit.lock":
+                    executor.take_floor(E.here(), "C1", "Test")
+                yield
+        with mock.patch.object(M, "_file_lock", late), self.assertRaises(executor.Refused):
+            with unified_server.Gateway._door("legacy__delete_items", True):
+                self.fail("went through")
+        with mock.patch.object(E, "here", side_effect=ConnectionError("not running")), self.assertRaisesRegex(executor.Refused, "action=pause"):
+            with unified_server.Gateway._door("resolve__timeline", True):
+                self.fail("went through")
+
     def test_a_property_resolve_refuses_is_not_done(self):
         self.place(START, 60)
         item = next(x["id"] for x in E._items() if x["track_type"] == "video")
@@ -371,10 +505,15 @@ class OneDoor(unittest.TestCase):
             self.assertEqual(E.run("place_clips", {**clip(0)["args"], "confirm": True})["_operation"]["status"], "success")
         self.place(START + 60, 60)
         self.assertEqual(len(executor.unknown()), 1)  # and somebody is asked to look
-        with mock.patch.object(store, "change", side_effect=sqlite3.DatabaseError("file is not a database")):
-            r = E.run("place_clips", {**clip(120)["args"], "confirm": True})
+
+    def test_a_damaged_file_is_named(self):
+        with mock.patch.object(store, "path", return_value=os.path.join(tempfile.mkdtemp(), "creative.db")):
+            with open(store.path(), "w") as f:
+                f.write("this is no database " * 60)
+            r = E.run("place_clips", {**clip(0)["args"], "confirm": True})
         self.assertIn("creative.db", r["reason"])
-        self.assertEqual(self.video(), [0, 60])
+        self.assertIn("rename that file", r["reason"])
+        self.assertEqual(self.video(), [])
 
     def test_after_a_pause_the_work_goes_on_under_another_name_with_a_new_backup(self):
         i = self.two_steps()
@@ -400,7 +539,8 @@ class OneDoor(unittest.TestCase):
         with executor.door("create__project", E.here()):
             left = store.every("write")[0]
         store.put("write", {**left, "status": "started"})
-        self.assertEqual(executor.settle(E.here()), 1)
+        with executor.still():
+            self.assertEqual(executor.settle(E.here()), 1)
         self.place(START, 60)
         self.assertEqual(executor.unknown(), [])
 

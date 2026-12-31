@@ -1,4 +1,5 @@
 """The create__ tools: one door to the creative modules. Editing itself stays with edit__, so previews, backups and checks are the same."""
+import contextlib
 import hashlib
 import json
 import time
@@ -102,9 +103,6 @@ def _open_timeline():
     return where
 
 
-HANDS = {"add_track", "set_item_properties", "add_text_plus", "style_text_plus"}  # legacy__ steps a studio production may run itself
-
-
 def _do_step(s):
     """-> (status, reason): done, failed (nothing changed, may be tried again) or unknown (somebody has to look)."""
     before = executor.sent()
@@ -116,8 +114,8 @@ def _do_step(s):
                 r = E.run(s["tool"][6:], {**projects.bare(s["args"]), "confirm": True, "backup": False})
             op = r.get("_operation", {})
             status, reason, touched = op.get("status", "success"), r.get("reason") or "; ".join(op.get("warnings") or []), executor.sent() > before
-            if status == "success":
-                return "done", "", r
+            if status == "success" or (status == "partial" and op.get("verification") == "passed"):  # done as far as it can be, such as loudness stopped by a peak
+                return "done", reason if status == "partial" else "", r
             if status == "partial" or (status == "failed" and touched):
                 return "unknown", f"only partly done: {reason or 'the read-back did not match'}", r
             return "failed", reason or f"the tool answered {status}", r
@@ -162,7 +160,7 @@ def _plan_steps(a, hands):
         shown, picture = [], _picture()
         for s in left:
             row = {"n": s["n"], "tool": s["tool"], "purpose": s["purpose"]}
-            if hands and s["tool"].startswith("legacy__") and s["tool"][8:] in HANDS:
+            if hands and s["tool"].startswith("legacy__") and s["tool"][8:] in studio.HANDS:
                 row["preview"] = {"will_run_with": s["args"]}
             elif s["tool"].startswith("edit__"):
                 try:
@@ -181,25 +179,26 @@ def _plan_steps(a, hands):
         return E._blocked("the plan or the timeline changed since the last preview; preview it again")
     snapshot, did = doc.get("snapshot"), []
     def ours(s):
-        return s["tool"].startswith("edit__") or (hands and s["tool"][8:] in HANDS and s["tool"].startswith("legacy__"))
+        return s["tool"].startswith("edit__") or (hands and s["tool"][8:] in studio.HANDS and s["tool"].startswith("legacy__"))
     if not snapshot and any(ours(s) and s["tool"][6:] not in E.READ_ONLY for s in left):
         snapshot = E.run("snapshot_timeline", {"label": "before " + doc["name"][:30]}).get("snapshot")
         projects._update(key, lambda d: d.update(snapshot=snapshot, timeline=here))
     for s in left:
         if not ours(s):
-            return E._op("partial", None, {"steps_done": len(did)}, [f"step {s['n']} ({s['tool']}) is yours: do it, then use action=step status=done and run again"], done=did, waiting_for=s, snapshot=snapshot)
+            return E._op("partial", None, {"steps_done": len(did)}, [f"step {s['n']} ({s['tool']}) is yours: do it, then use action=step status=done, preview, and run again"], done=did, waiting_for=s, snapshot=snapshot)
         if not projects.begin_step(key, s):
             return E._op("partial", None, {"steps_done": len(did)}, [f"step {s['n']} was changed or sent back while this was running, so it was not done; preview again"],
                          done=did, stopped_at=s["n"], snapshot=snapshot)
         status, reason, r = _do_step(s)
         projects.set_step(key, s["n"], status=status, reason=str(reason)[:300], **({"result": "success"} if status == "done" else {}))
+        images = r.pop("_images", [])
         if status == "unknown":
             return E._op("partial", None, {"steps_done": len(did)}, ["this step may have happened, or only half of it. Look at the timeline before trying again."],
-                         done=did, stopped_at=s["n"], reason=reason, answer=r, snapshot=snapshot)
+                         done=did, stopped_at=s["n"], reason=reason, answer=r, snapshot=snapshot, _images=images)
         if status == "failed":
             return E._op("partial", False, {"steps_done": len(did)}, ["earlier steps are done and saved; change this step with action=step args=..., preview, and run again to continue here"],
                          done=did, stopped_at=s["n"], reason=reason, fallback=s.get("fallback"), snapshot=snapshot)
-        did.append({"n": s["n"], "tool": s["tool"], "status": "success"})
+        did.append({"n": s["n"], "tool": s["tool"], "status": "success", **({"note": reason} if reason else {})})
     return E._op("success", True, {"steps_done": len(did)}, done=did, snapshot=snapshot, next="look at frames, export a small file, then create__critique")
 
 
@@ -251,7 +250,9 @@ def project(a):
         old = next((s for s in projects.load(key)["plan"] if s["n"] == n), None)
         if a.get("args") is not None and old:
             _check_step({**old, "args": a["args"]})
-        doc = projects.set_step(key, n, args=a.get("args"), status=a.get("status") or ("pending" if a.get("args") is not None else None), reason=a.get("reason"))
+        doubt = old and old["status"] == "unknown"
+        with executor.still() if doubt else contextlib.nullcontext():  # a running step looks just like one in doubt
+            doc = projects.set_step(key, n, args=a.get("args"), status=a.get("status") or ("pending" if a.get("args") is not None else None), reason=a.get("reason"))
         return next(s for s in doc["plan"] if s["n"] == n)
     if act == "note":
         doc = projects.note(key, *_need(a, "what"), a.get("reason") or "", **(a.get("details") or {}))
@@ -326,10 +327,12 @@ def _run_studio(key, confirm):
         return E._blocked("no accepted changes are waiting")
     if confirm:
         executor.take_floor(where, key, doc["name"])
-    with executor.acting(key):
-        r = _run_plan({"id": key, "confirm": confirm}, hands=True)
-    if confirm and not projects.load(key).get("timeline"):
-        executor.leave_floor(key)  # refused before it began, so nobody has to be kept out
+    try:
+        with executor.acting(key):
+            r = _run_plan({"id": key, "confirm": confirm}, hands=True)
+    finally:
+        if confirm and not projects.load(key).get("timeline"):
+            executor.leave_floor(key)  # it never began, so nobody has to be kept out
     doc, _ = studio._edit(key, lambda d, st: None)
     return {**r, "board": studio.board(doc)}
 

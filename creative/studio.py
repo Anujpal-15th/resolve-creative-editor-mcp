@@ -18,6 +18,7 @@ OPEN = ("ready", "waiting", "claimed", "submitted", "accepted")
 ORDER = {"edit__set_speed": 1, "edit__add_transition": 2, "edit__set_fades": 5, "edit__set_audio": 5, "edit__normalize_audio": 6, "edit__fix_framing": 3,
          "edit__grade": 4, "edit__node_grade": 4, "edit__copy_grade": 4, "edit__film_look": 4.5, "edit__add_effect": 7, "edit__apply_recipe": 7,
          "edit__add_captions": 8, "legacy__add_track": -1}
+HANDS = {"add_track", "set_item_properties", "add_text_plus", "style_text_plus"}  # legacy__ tools a production may use
 NEW_IDS = {"edit__move_item", "edit__trim_item"}
 
 
@@ -44,6 +45,7 @@ def faults(d):
     out = []
     for name, r in d["roles"].items():
         out += [f"role {name} needs {k}" for k in ("does", "topics", "tools") if k not in r]
+        out += [f"role {name}: a production can't run {t}" for t in r.get("tools", []) if not t.startswith("edit__") and t.removeprefix("legacy__") not in HANDS]
     for name, p in d["profiles"].items():
         lacking = [k for k in ("about", "signs", "emphasis", "techniques", "limits", "tasks", "questions") if k not in p]
         if lacking:
@@ -62,6 +64,15 @@ def faults(d):
         out += [f"profile {name}: task {t['id']} has the unknown role {t['role']}" for t in p["tasks"] if t["role"] not in d["roles"]]
         if [t["role"] for t in p["tasks"]].count("quality_reviewer") != 1:
             out.append(f"profile {name} needs exactly one quality_reviewer task")
+        else:  # or work could finish that the last look never saw
+            after = {t["id"]: set(t["after"]) for t in p["tasks"]}
+            last = next(t["id"] for t in p["tasks"] if t["role"] == "quality_reviewer")
+            seen, look = set(), [last]
+            while look:
+                look += (new := after.get(look.pop(), set()) - seen)
+                seen |= new
+            if set(after) - seen - {last}:
+                out.append(f"profile {name}: {last} must come after {', '.join(sorted(set(after) - seen - {last}))}")
     return out
 
 
@@ -185,7 +196,7 @@ def board(doc):
            "to_run": [t["id"] for t in _runnable(doc)], "waiting": {t["id"]: [a for a in t["after"] if _task(st, a)["status"] != "done"] for t in st["tasks"] if t["status"] == "waiting"},
            "stuck": {t["id"]: t["notes"][-1:] for t in st["tasks"] if t["status"] == "stuck"}, "done": [t["id"] for t in st["tasks"] if t["status"] == "done"]}
     out["steps_in_doubt"] = [{k: s.get(k) for k in ("n", "tool", "status", "reason", "task")} for s in doc["plan"] if s["status"] in ("unknown", "failed")]
-    out["next"] = ("Look at the timeline, then action=settle." if any(s["status"] == "unknown" for s in out["steps_in_doubt"]) else
+    out["next"] = ("If nobody is running it at this moment: look at the timeline, then action=settle." if any(s["status"] == "unknown" for s in out["steps_in_doubt"]) else
                    "Give the failed step's task back with action=review verdict=again and say why." if out["steps_in_doubt"] else
                    "A task failed three times. Ask the user, then action=reopen." if out["stuck"] else
                    "Review what was handed in, by somebody who did not make it." if out["to_review"] else
@@ -206,6 +217,10 @@ def brief_for(doc, t):
            "lessons": [{k: x[k] for k in ("technique", "why", "avoid")} for k_ in known for x in k_["lessons"]][:8], "user_taste": known[0]["user_taste"] if known else None,
            "may_change_the_timeline_with": role["tools"] or "nothing: hand in a report",
            "hand_in": "action=submit with worker, report and changes [{tool, args, purpose, needs, fallback}]. Reading tools are free to use; the timeline changes only through action=run."}
+    there = [{k: s[k] for k in ("n", "tool", "args", "purpose")} for s in doc["plan"] if s.get("task") == t["id"] and s["status"] == "done"]
+    if there:
+        out["already_on_the_timeline"] = there
+        out["careful"] = "Those steps were done and stay done. Hand in only what is still missing or has to change."
     if p.get("sources"):
         out["sources"] = "Every fact in your report needs its source. Say 'unproven' where there is none; never fill a gap with a guess."
     if t["role"] == "quality_reviewer":
@@ -235,7 +250,7 @@ def claim(key, tid, worker):
             raise ValueError(f"{many} tasks are being worked on, which is enough for this computer")
         if roles[t["role"]].get("heavy") and sum(bool(roles[x["role"]].get("heavy")) for x in busy) >= heavy:
             raise ValueError("another heavy task is running; take a light one or wait")
-        if t["role"] == "quality_reviewer" and any(worker == x["made_by"] for x in st["tasks"] if x.get("made_by")):
+        if t["role"] == "quality_reviewer" and any(worker in x.get("makers", []) for x in st["tasks"]):
             raise ValueError("the quality reviewer must not have made any part of it; let another worker do this one")
         t.update(status="claimed", worker=worker, until=time.time() + LEASE)
         return t
@@ -264,13 +279,15 @@ def submit(key, tid, worker, report, changes, checks, check_step, tool_names):
             raise ValueError(f"{tid} is {t['status']}" + (f" by {t['worker']}" if t["worker"] else "") + f", not claimed by {worker}")
         if t["role"] == "quality_reviewer":
             return _verdict(st, t, report, checks)
-        t.update(status="submitted", report=report, changes=[{**s, "args": projects.bare(s.get("args"))} for s in changes], made_by=worker, waits_for=[])
+        t.update(status="submitted", report=report, changes=[{**s, "args": projects.bare(s.get("args"))} for s in changes], made_by=worker, waits_for=[],
+                 makers=sorted({*t.get("makers", []), worker}))
         for n, gid in missing.items():
             cap = "ability-" + gid
             if not any(x["id"] == cap and x["status"] in OPEN for x in st["tasks"]):
                 st["tasks"] = [x for x in st["tasks"] if x["id"] != cap]
                 st["tasks"].append({**_new(cap, "capability_engineer", f"Make this possible, or find another way: {n}"), "need": n})
-            t["waits_for"].append(cap)
+            if cap not in t["waits_for"]:  # two ways of saying the same need
+                t["waits_for"].append(cap)
         return t
     return _edit(key, go)
 
@@ -350,6 +367,9 @@ def reopen(key, tid, reason):
         if t["status"] not in ("stuck", "done"):
             raise ValueError(f"{tid} is {t['status']}")
         t["tries"] = 0
+        for s in doc["plan"]:
+            if s.get("task") == tid and s["status"] in ("failed", "pending"):
+                s.update(status="skipped", reason=f"reopened: {reason}")
         _send_back(t, reason)
         if t["role"] != "quality_reviewer":  # what was changed has to be looked at again
             for q in st["tasks"]:
@@ -405,7 +425,8 @@ def gather(key):
 
 
 def settle(key, number, happened, seen, where):
-    """Somebody looked. The step is closed or free again, and the journal's open questions about this timeline with it."""
+    """Somebody looked. The step is closed or free again, and the journal's open questions about this timeline with it. Refused while a change is running:
+    a running step looks just like one in doubt."""
     if number is not None and happened is None:
         raise ValueError("say happened=true or false, from looking at the timeline")
 
@@ -417,8 +438,9 @@ def settle(key, number, happened, seen, where):
             raise ValueError(f"step {number} is not in doubt")
         s.update(status="done" if happened else "pending", reason=f"looked: {seen}")
         return s
-    doc, _ = _edit(key, go)
-    return doc, executor.settle(where)
+    with executor.still():
+        doc, _ = _edit(key, go)
+        return doc, executor.settle(where)
 
 
 def limits(doc):
