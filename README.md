@@ -131,6 +131,16 @@ Ask Claude **"Give me a timeline summary."** If it lists your timeline's tracks,
 
 Claude makes a backup copy of the timeline before every move or trim, and asks before anything destructive.
 
+### The skill
+
+[`SKILL.md`](.claude/skills/resolve-creative-editor/SKILL.md) teaches Claude how to work with these tools: connecting, which
+tool to use, the order of an edit and what to check. Claude Code loads it by itself inside this folder. To use it in every
+folder, copy it once, from the project folder:
+
+```powershell
+Copy-Item .claude\skills\resolve-creative-editor "$env:USERPROFILE\.claude\skills\resolve-creative-editor" -Recurse
+```
+
 ## What works
 
 **Live-tested** means it ran against real DaVinci Resolve 21.1.0.17 free on Windows (`tests/live_resolve.py`, 23
