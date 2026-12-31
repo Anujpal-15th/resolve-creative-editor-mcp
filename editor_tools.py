@@ -1809,7 +1809,7 @@ def doctor(a=None):
                              "%USERPROFILE% differently and never find this folder. If the bridge never "
                              "connects, copy resolve_bridge.lua to an ASCII-only folder, set RESOLVE_BRIDGE_DIR to it, "
                              "and in the Console set BRIDGE_DIR to the same folder before loading the script from "
-                             "there. BRIDGE_DIR must end with a backslash. See DOCTOR_ASCII_BRIDGE_DIR.md.")
+                             "there. BRIDGE_DIR must end with a backslash. See docs/DOCTOR_ASCII_BRIDGE_DIR.md.")
     try:
         res = M.call_bridge("get_state", {}, timeout=6, ack_timeout=4)
         report["bridge"] = "connected" if res.get("ok") else res.get("error")

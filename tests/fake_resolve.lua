@@ -49,7 +49,7 @@ local Comp = class()
 local FxTool = {}
 FxTool.__index = function(t, k)
   if FxTool[k] ~= nil then return FxTool[k] end
-  return { GetConnectedOutput = function() return { GetTool = function() return t.driven[k] end } end }
+  return { SetExpression = function(_, e) t.inputs[k] = e end, GetConnectedOutput = function() return { GetTool = function() return t.driven[k] end } end }
 end
 local function fx_tool(comp, id, name) return setmetatable({ ID = id, Name = name, comp = comp, inputs = {}, driven = {}, from = {} }, FxTool) end
 function FxTool:SetInput(k, v) self.inputs[k] = v end

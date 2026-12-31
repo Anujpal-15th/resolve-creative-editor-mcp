@@ -364,6 +364,25 @@ class On211(unittest.TestCase):
         self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
         self.edit("move_item", item_id=i, record=START + 200, confirm=True)
 
+    def test_canvas_fx(self):
+        i = self.place()["id"]
+        card = {"angle": 90, "pixels": 960, "source_width": 544, "source_height": 960, "k": 12.5, "t0": 137, "x": -1, "y": 0.5, "white": [2, 8]}
+        E._b("add_canvas_fx", item_id=i, name="card", card=card,
+             texts=[{"text": "2026", "font": "Arial", "k": 27, "t0": 566, "stop": 315, "x": 0.5, "y": 0.5}])
+        comp = E._b("fx_info", item_ids=[i])[0]["comps"]
+        self.assertEqual(len(comp), 1)
+        for tool in ("Background", "Merge", "TextPlus"):
+            self.assertIn(tool, comp[0]["tools"])
+        with self.assertRaises(Exception):
+            E._b("add_canvas_fx", item_id=i, name="again", card=card)
+        self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
+        with self.assertRaises(Exception):  # only numbers reach the formulas, and a refused card leaves nothing behind
+            E._b("add_canvas_fx", item_id=i, name="card", card={**card, "t0": "137) os.exit("})
+        self.assertEqual(E._b("item_details", item_ids=[i])[0]["fusion_tools"], 0)
+        with self.assertRaises(Exception):
+            E._b("add_canvas_fx", item_id=i, name="nothing")
+        E._b("add_canvas_fx", item_id=i, name="plain", fill={"top": [0.3, 0.3, 0.3], "bottom": [0, 0, 0]})
+
     def test_edit_accents(self):
         self.picture()
         i = self.place()["id"]
