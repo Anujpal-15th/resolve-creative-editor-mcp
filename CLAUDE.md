@@ -24,10 +24,19 @@
 - Read `CREATIVE_GUIDE.md` (`edit__creative_guide`) before making a reel, recreating a reference or being asked for "something amazing".
   After an edit, fix the tool problems it showed (with a test) or add one general line to the guide. Nothing personal goes in.
 - `edit__add_effect` comes last on a clip: move, trim and reframing refuse it afterwards until `edit__remove_look`.
-- `edit__rough_cut` makes a new timeline. Don't treat every silence it finds as a cut; show the longest pauses first.
+- `edit__rough_cut` makes a new timeline: use it only to start an edit, then carry on in that one. If an edit is already open,
+  place the wanted ranges in it with `edit__place_clips`. Don't treat every silence it finds as a cut; show the longest pauses first.
 - Prefer `edit__set_enabled` (reversible) over deleting clips.
 - Move and trim copy grade, transform, audio levels, fades, colour, flags and markers, but not keyframes.
 - Never call Studio-only features on free Resolve: they open a dialog that blocks every later call.
+
+## One timeline
+- Build the whole edit in **one timeline**: gameplay or footage, pictures, text, effects, sound and music, each on its own
+  track. No separate timelines per scene, section, version or layer, unless the user asks for one.
+- Use the timeline the user has open. With none, create one and stay in it.
+- Two kinds of extra timeline are allowed: one backup before the first change (group changes with `edit__batch`), and the
+  small containers `edit__add_captions` and pictures need, because free Resolve can't set their length any other way.
+  Never edit in a backup. Tell the user what those extra timelines are.
 
 ## Editing workflow
 1. Inspect Resolve version, project, timeline, frame rate, and media inventory.
@@ -35,7 +44,7 @@
 3. Analyze source footage and cache transcripts by content hash.
 4. Prepare an edit plan with source-frame ranges and clear rationale.
 5. Present the cut list / major editorial choices before destructive mutation.
-6. Duplicate/archive the target timeline before changes.
+6. Make one backup copy of the target timeline before the first change, then keep working in the original.
 7. Execute small batches, read back the timeline, and compare expected vs actual clips.
 8. Inspect rendered frames at representative cut points.
 9. Review dialogue continuity, room tone, music balance, titles and captions.

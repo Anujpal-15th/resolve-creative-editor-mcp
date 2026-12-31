@@ -16,6 +16,9 @@ Lessons from real edits made with this connector. Read it before making a reel o
 5. **Pick the song by fit:** quiet over the opening, a rise at the title, loudest at the end, and hits near the cuts. The
    assistant can't hear it, so say so. Check the licence, or cut to a reel's timing so its own sound can be added in the app.
 
+6. **Keep the whole edit in one timeline**, one track per kind of layer: footage, pictures, text, effects, voices, music. The user
+   can then see and change everything in one place.
+
 ## A shape that works in 20 seconds
 | Seconds | Picture |
 |---|---|
