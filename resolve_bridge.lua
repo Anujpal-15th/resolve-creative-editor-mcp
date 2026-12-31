@@ -770,6 +770,8 @@ function OPS.start_render(a)
   return { ok = ok and true or false }
 end
 
+function OPS.stop_render() proj():StopRendering(); return { ok = true } end
+
 function OPS.render_status()
   local p, jobs = proj(), {}
   for _, j in ipairs(each(p:GetRenderJobList())) do
@@ -1068,6 +1070,104 @@ function OPS.add_fx(a)
   if not ok then  -- this one is ours, so take it away again
     drop_comp(it, names[1])
     error(tostring(err) .. (fx_tools(it) > 0 and "; the unfinished composition could not be removed" or ""), 0)
+  end
+  return OPS.fx_info({ item_ids = { a.item_id } })[1]
+end
+
+-- One composition on a clip drawn on a full-size transparent canvas, so a small source keeps its pixels.
+-- card: the clip, cropped and turned, flying towards the camera at a steady speed. On frame f of the clip it is
+--   k / (t0 - f) canvas widths wide and (x, y) card widths from the vanishing point. white = {hold, fade} opens it white.
+-- source_width/height: the card's pixels after cropping, before turning; pixels: its width on screen at size 1.
+-- Frames are the clip's own: a source at another rate than the timeline moves in its own steps.
+-- texts: Text+ lines in place of the clip's picture, same growth when k and t0 are given (until frame `stop`).
+function OPS.add_canvas_fx(a)
+  local it = find_item(a.item_id)
+  if fx_tools(it) > 0 or it:GetFusionCompCount() > 1 then error("this clip already has a Fusion composition", 0) end
+  local function num(v, what)
+    v = tonumber(v)
+    if not v or v ~= v or math.abs(v) > 1e6 then error("bad number: " .. what, 0) end
+    return string.format("%.6f", v)
+  end
+  local W, H = tonumber(a.width) or 1920, tonumber(a.height) or 1080
+  local card, texts = a.card, a.texts or {}
+  if not card and #texts == 0 and not a.fill then error("give a card, texts or a fill", 0) end
+  local empty = each(it:GetFusionCompNameList())[1]
+  local comp = it:AddFusionComp()
+  if not comp then error("Resolve did not add a Fusion composition", 0) end
+  local mine
+  for _, name in ipairs(each(it:GetFusionCompNameList())) do if name ~= empty then mine = name end end
+  local ok, err = pcall(function()
+    local first = comp:GetAttrs().COMPN_RenderStartTime
+    local source, sink = comp:FindTool("MediaIn1"), comp:FindTool("MediaOut1")
+    if not source or not sink or not first then error("unexpected new composition", 0) end
+    local function add(id, inputs)
+      local tool = comp:AddTool(id, -32768, -32768)
+      if not tool then error("Fusion did not add " .. id, 0) end
+      -- First, or Fusion ignores Width and Height.
+      if id == "Background" or id == "TextPlus" then tool:SetInput("UseFrameFormatSettings", 0) end
+      -- 8 bits like phone and camera files: twenty full-size float canvases at once can fill 8 GB of memory.
+      if id == "Background" or id == "TextPlus" then tool:SetInput("Depth", a.depth or 1) end
+      for k, v in pairs(inputs or {}) do tool:SetInput(k, v) end
+      return tool
+    end
+    local function distance(o)  -- frames left before it reaches the camera
+      local f = "time-" .. num(first, "start")
+      if o.stop then f = "min(" .. f .. "," .. num(o.stop, "stop") .. ")" end
+      return "(" .. num(o.t0, "t0") .. "-(" .. f .. "))"
+    end
+    local last = add("Background", { Width = W, Height = H, TopLeftAlpha = 0,
+                                     TopLeftRed = 0, TopLeftGreen = 0, TopLeftBlue = 0 })
+    if a.fill then  -- {top = {r,g,b}, bottom = {r,g,b}}: a plain colour fade instead of an empty canvas
+      last:SetInput("Type", "Vertical")
+      for corner, rgb in pairs({ TopLeft = a.fill.top, BottomLeft = a.fill.bottom }) do
+        for i, ch in ipairs({ "Red", "Green", "Blue" }) do last:SetInput(corner .. ch, rgb[i]) end
+        last:SetInput(corner .. "Alpha", 1)
+      end
+    end
+    if card then
+      local c, img = card.crop, source
+      if c then
+        local crop = add("Crop", { XOffset = c.x, YOffset = c.y, XSize = c.width, YSize = c.height })
+        crop:ConnectInput("Input", img)
+        img = crop
+      end
+      if card.white then
+        -- A plate of the card's own size: brightening the clip itself would whiten the whole canvas.
+        local plate = add("Background", { Width = card.source_width, Height = card.source_height, TopLeftAlpha = 1,
+                                          TopLeftRed = 0.93, TopLeftGreen = 0.93, TopLeftBlue = 0.93 })
+        local over, hold = add("Merge"), card.white[1]
+        over:ConnectInput("Background", img)
+        over:ConnectInput("Foreground", plate)
+        animate(over, "Blend", { { 0, 1 }, { hold, 1 }, { hold + card.white[2], 0 } }, first)
+        img = over
+      end
+      local m, d = add("Merge", { Angle = card.angle or 0 }), distance(card)
+      m:ConnectInput("Background", last)
+      m:ConnectInput("Foreground", img)
+      local k = num(card.k, "k") .. "/" .. d
+      m.Size:SetExpression(k .. "*" .. num(W / card.pixels, "pixels"))
+      m.Center:SetExpression("Point(0.5+" .. num(card.x, "x") .. "*" .. k .. ",0.5+" .. num(card.y * W / H, "y") .. "*" .. k .. ")")
+      last = m
+    end
+    for _, t in ipairs(texts) do
+      local text = add("TextPlus", { Width = W, Height = H, StyledText = t.text })
+      apply_text_style(text, t)
+      if t.k then text.Size:SetExpression(num(t.k, "k") .. "/" .. distance(t)) end
+      if t.opacity then animate(text, "Opacity1", t.opacity, first) end
+      local m = add("Merge")
+      m:ConnectInput("Background", last)
+      m:ConnectInput("Foreground", text)
+      last = m
+    end
+    sink:ConnectInput("Input", last)
+    local final = FX_PREFIX .. a.name .. " [" .. table.concat(tools_in(comp), ",") .. "]"
+    if not it:RenameFusionCompByName(mine, final) then error("could not name the composition", 0) end
+    mine = final
+    if empty and not it:DeleteFusionCompByName(empty) then error("could not replace the empty composition", 0) end
+  end)
+  if not ok then
+    drop_comp(it, mine)
+    error(tostring(err), 0)
   end
   return OPS.fx_info({ item_ids = { a.item_id } })[1]
 end
