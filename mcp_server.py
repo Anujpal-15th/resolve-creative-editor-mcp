@@ -402,11 +402,21 @@ def run_media_tool(name, args):
             cached["note"] = "Cached draft transcription; listen to recordings before making dialogue cuts."
             return cached
         try:
+            import numpy
             from faster_whisper import WhisperModel
         except ImportError as exc:
             raise RuntimeError("Optional dependency missing: install faster-whisper with `pip install faster-whisper`.") from exc
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
-        segments, meta = model.transcribe(source, language=language or None, word_timestamps=True, vad_filter=True)
+        try:  # a downloaded model needs no internet; asking online first can hang
+            model = WhisperModel(model_size, device="cpu", compute_type="int8", local_files_only=True)
+        except Exception:
+            model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        # Read the sound with FFmpeg: faster-whisper's own reader fails with recent PyAV versions.
+        proc = subprocess.run([_binary("ffmpeg", "FFMPEG"), "-nostdin", "-v", "error", "-i", source, "-map", "0:a:0",
+                               "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], capture_output=True, timeout=1800)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.decode("utf-8", "replace")[-4000:] or "FFmpeg could not read the sound")
+        sound = numpy.frombuffer(proc.stdout, numpy.int16).astype(numpy.float32) / 32768
+        segments, meta = model.transcribe(sound, language=language or None, word_timestamps=True, vad_filter=True)
         result = []
         for seg in segments:
             result.append({"start": round(seg.start, 3), "end": round(seg.end, 3), "text": seg.text,

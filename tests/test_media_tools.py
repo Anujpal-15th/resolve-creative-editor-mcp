@@ -72,26 +72,32 @@ class RealFFmpeg(unittest.TestCase):
         self.assertTrue(any(abs(t - 1) < 0.15 for t in E._beats(self.audio)))
 
 
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs FFmpeg")
 class Transcription(unittest.TestCase):
     def test_cached_by_content_model_and_language(self):
-        loads = []
+        loads, heard = [], []
 
         class WhisperModel:
-            def __init__(self, size, device, compute_type):
-                loads.append((size, device, compute_type))
+            def __init__(self, size, device, compute_type, local_files_only=False):
+                if local_files_only and size == "tiny":  # not downloaded yet
+                    raise FileNotFoundError(size)
+                loads.append((size, device, compute_type, local_files_only))
 
-            def transcribe(self, path, **kw):
+            def transcribe(self, sound, **kw):
+                heard.append((len(sound), float(abs(sound).max())))
                 seg = types.SimpleNamespace(start=0.0, end=1.0, text=" hi", words=None)
                 return iter([seg]), types.SimpleNamespace(language="en", language_probability=1.0)
-        one, two = os.path.join(FOLDER, "t1.bin"), os.path.join(FOLDER, "t2.bin")
-        for p in (one, two):
-            pathlib.Path(p).write_bytes(b"same content")
+        one, two = make("t1.wav", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=1"), os.path.join(FOLDER, "t2.wav")
+        shutil.copy(one, two)
         with mock.patch.dict(sys.modules, faster_whisper=types.SimpleNamespace(WhisperModel=WhisperModel)):
             first = M.run_media_tool("transcribe_audio", {"path": one})
             again = M.run_media_tool("transcribe_audio", {"path": two})
             M.run_media_tool("transcribe_audio", {"path": one, "model": "tiny"})
         self.assertEqual((first["cache_hit"], again["cache_hit"]), (False, True))
-        self.assertEqual(loads, [("base", "cpu", "int8"), ("tiny", "cpu", "int8")])
+        self.assertEqual(loads, [("base", "cpu", "int8", True), ("tiny", "cpu", "int8", False)])
+        # Samples from FFmpeg, not a path: faster-whisper's own reader fails with recent PyAV versions.
+        self.assertEqual(heard[0][0], 16000)
+        self.assertTrue(0 < heard[0][1] <= 1)
 
 
 class ToolSchemas(unittest.TestCase):
