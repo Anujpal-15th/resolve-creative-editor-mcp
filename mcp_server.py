@@ -28,7 +28,8 @@ DIR = os.environ.get("RESOLVE_BRIDGE_DIR") or os.path.join(os.path.expanduser("~
 os.makedirs(DIR, exist_ok=True)
 NOT_RUNNING = ("Bridge not running. In Resolve open Workspace > Console (Lua tab) and run "
                '(Resolve 21.2+): fusion:RunScript(os.getenv("USERPROFILE").."\\\\resolve-claude-bridge\\\\resolve_bridge.lua") '
-               '(Resolve 21.1 and older): dofile(os.getenv("USERPROFILE").."\\\\resolve-claude-bridge\\\\resolve_bridge.lua")')
+               '(Resolve 21.1 and older): dofile(os.getenv("USERPROFILE").."\\\\resolve-claude-bridge\\\\resolve_bridge.lua"). '
+               "If it was started already, the computer may be too busy to answer in time: wait a little and try again.")
 
 S, I, B = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
 STRS = {"type": "array", "items": S}
@@ -42,6 +43,8 @@ def T(name, desc, props=None, req=()):
 
 TOOLS = [
     T("get_state", "Resolve version, current page/project/timeline, fps, frame range, playhead timecode."),
+    T("list_projects", "Projects in the Project Manager's current folder, and which one is open."),
+    T("open_project", "Open another project by its exact name. Saves the open project first. Ask the user before switching.", {"name": S}, ["name"]),
     T("list_timelines", "Names of all timelines in the current project."),
     T("set_current_timeline", "Switch the active timeline.", {"name": S}, ["name"]),
     T("list_media", "All clips in the media pool (id, name, duration, frames, fps, resolution, path)."),

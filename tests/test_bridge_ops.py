@@ -132,6 +132,17 @@ class On211(unittest.TestCase):
         self.legacy("save_project")
         self.assertEqual((self.host.noted("page"), self.host.noted("saved")), (["color"], [1]))
 
+    def test_open_project_saves_first(self):
+        here = self.legacy("get_state")["project"]
+        self.assertIn("Holiday", self.legacy("list_projects")["projects"])
+        self.legacy("open_project", name="Nope", error="no project named Nope")
+        self.legacy("open_project", name=here)  # already open: nothing to save or load
+        self.assertEqual((self.host.noted("saved"), self.host.noted("loaded")), ([], []))
+        self.legacy("open_project", name="Locked", error="could not open")
+        self.assertEqual(self.legacy("get_state")["project"], here)
+        self.assertEqual(self.legacy("open_project", name="Holiday")["project"], "Holiday")
+        self.assertEqual((self.host.noted("saved"), self.host.noted("loaded")), ([1, 1], ["Holiday"]))
+
     def test_legacy_media_and_tracks(self):
         got = self.legacy("import_media", paths=["C:\\v\\caf\u00e9 \u65e5.mp4"])
         self.assertEqual(got[0]["name"], "caf\u00e9 \u65e5.mp4")

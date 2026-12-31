@@ -274,6 +274,15 @@ function project:StartRendering() note("render", "started"); return true end
 function project:IsRenderingInProgress() return false end
 
 local manager = { GetCurrentProject = function() return project end, SaveProject = function() note("saved", 1); return true end }
+local project_name = project:GetName()
+function project:GetName() return project_name end
+function manager:GetProjectListInCurrentFolder() return { project_name, "Holiday", "Locked" } end
+function manager:LoadProject(name)
+  if name == "Locked" then return nil end
+  note("loaded", name)
+  project_name = name
+  return project
+end
 resolve = { EXPORT_OTIO = "otio", EXPORT_FCPXML_1_10 = "fcpxml", EXPORT_EDL = "edl", EXPORT_AAF = "aaf", EXPORT_DRT = "drt",
   EXPORT_NONE = "none", EXPORT_AAF_NEW = "new", NORMALIZE_AUDIO_SET_LEVEL_RELATIVE = "relative",
   NORMALIZE_AUDIO_SET_LEVEL_INDEPENDENT = "independent",
