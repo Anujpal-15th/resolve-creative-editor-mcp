@@ -5,6 +5,7 @@
 - `resolve__*` is the primary engine.
 - `legacy__*` is a compatibility fallback only.
 - `media__*` provides local media analysis.
+- `create__*` is the creative director: analysis, concepts, plans, previews, critique, lessons. It edits only through `edit__*`.
 - `edit__*` provides checked, read-back editing built on the bridge. Prefer it over raw `legacy__` calls.
 - On free Resolve only `resolve__knowledge`, `resolve__media_analysis` and `resolve__setup` are exposed.
 - Never mix `resolve__` and `legacy__` timeline mutations in one operation.
@@ -29,6 +30,14 @@
 - Prefer `edit__set_enabled` (reversible) over deleting clips.
 - Move and trim copy grade, transform, audio levels, fades, colour, flags and markers, but not keyframes.
 - Never call Studio-only features on free Resolve: they open a dialog that blocks every later call.
+
+## Creative director
+- Creative requests go through `create__project`: principles, three original concepts, choice, plan, edit, critique, lessons. Never copy a reference
+  unless the user asks for an exact recreation.
+- Ask `create__capabilities` before promising an effect. A missing one: use its alternative, or follow "Adding a missing capability" in the skill.
+- `creative/` is one package: `store` (saved data), `library` (lessons, taste), `projects`, `capabilities`, `analysis`, `previews`, `critic`, `cleanup`,
+  `recipes`, and `tools` as its only door. New Fusion looks go in `recipes.py`, new repairs in `cleanup.py`, alternatives in `knowledge/alternatives.json`.
+- General lessons may be shared in `knowledge/lessons.json`; the user's taste and projects stay in the bridge folder and are never committed.
 
 ## One timeline
 - Build the whole edit in **one timeline**: gameplay or footage, pictures, text, effects, sound and music, each on its own

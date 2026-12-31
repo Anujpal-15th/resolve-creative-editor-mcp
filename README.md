@@ -2,7 +2,8 @@
 
 Edit video in **DaVinci Resolve** by talking to Claude. It works on your real project: it places and trims clips,
 moves them without losing their grade, adds transitions, fades, captions and markers, sets audio levels, checks your
-render, and shows you a preview before anything destructive.
+render, and shows you a preview before anything destructive. Give it raw footage or a reference and it works as a creative
+director: it finds out why things work, proposes three original ideas, makes the edit, criticises it and remembers what it learned.
 
 It works with the **free version** of Resolve and with **Studio**, through
 [MCP](https://modelcontextprotocol.io), so it plugs into Claude Code, Claude Desktop and other MCP clients.
@@ -14,7 +15,7 @@ It works with the **free version** of Resolve and with **Studio**, through
 
 | | Resolve **free** | Resolve **Studio** |
 |---|---|---|
-| Main tools | `edit__` (33), `legacy__` (29), `media__` (5) | the same, plus all 37 `resolve__` tools |
+| Main tools | `create__` (9), `edit__` (34), `legacy__` (31), `media__` (5) | the same, plus all 37 `resolve__` tools |
 | One-time Resolve setting | None | Preferences > General > External scripting using > **Local** |
 | Each time you open Resolve | Run one line in the Console ([step 3](#3-start-the-bridge)) | Nothing for `resolve__`; the line for `edit__` |
 
@@ -125,6 +126,11 @@ Ask Claude **"Give me a timeline summary."** If it lists your timeline's tracks,
 - "Make a rough cut of interview.mp4 without the long pauses." (a new timeline; yours stays as it is)
 - "Check the framing of my timeline and fix the bad shots." (you'll see before and after pictures first)
 - "Correct my clips and give them a golden film look." or "Make a LUT from these photos of mine."
+- "Here is a reel I like. Don't copy it: find out why it works and give me three ideas for my own footage."
+- "Make a film from this folder. You decide the direction." (it shows its plan before editing)
+- "Watch my export like a strict editor. What is weak?"
+- "This clip is grainy and shaky. Fix it without Studio." (a new file; yours stays)
+- "Remember that I don't like glitch effects."
 - "Add captions from interview.mp4." (needs `-WithTranscription`)
 - "Put markers on the beats of song.wav."
 - "Export the timeline as OTIO" or "Check my render D:\Exports\final.mp4 for loudness and black frames."
@@ -140,6 +146,25 @@ folder, copy it once, from the project folder:
 ```powershell
 Copy-Item .claude\skills\resolve-creative-editor "$env:USERPROFILE\.claude\skills\resolve-creative-editor" -Recurse
 ```
+
+## The creative director
+
+`create__` tools think and remember; every change to your timeline still goes through `edit__`, with its previews, backup and checks.
+
+| Tool | What it does |
+|---|---|
+| `create__project` | Brief, principles of a reference, three different original concepts, your choice, a plan with a reason for each step, the edit, lessons. Saved, so it continues after a failure |
+| `create__library` | Lessons from every edit, searched before the next one. Your likes and dislikes are kept apart and never shared |
+| `create__capabilities` | What your Resolve, fonts, LUTs, FFmpeg and computer can do, and a practical way round Studio-only features |
+| `create__analyze` | A reference: shots, pace, camera, light, colour, cuts against the music. A song: tempo, sections, changes, phrases, places where a cut has a reason |
+| `create__choose_assets` | Ranks footage for each role in the story, songs for an energy curve, sound effects and fonts |
+| `create__previews` | Two to four rough versions with different approaches, small and quick, outside Resolve |
+| `create__critique` | Weak openings, even rhythm, jump cuts, cuts off the music, dark or soft shots, too many effects, loudness |
+| `create__clean_clip` | Less grain, less hiss, less shake or a steady frame rate, in a new file |
+| `create__recipes` | Fusion recipes for `edit__apply_recipe`: spotlight, moving window, bloom, duotone, light sweep, dust, title, lower third, soft background |
+
+Know its limits: it measures sound but can't hear, its camera-movement words are estimates, its score counts technical faults only, and
+noise removal uses FFmpeg, not Studio's tools. Everything it remembers is in `creative.db` in the bridge folder on your computer.
 
 ## What works
 
@@ -166,6 +191,8 @@ Resolve's behaviour.
 | Colour | `edit__review_color`, `edit__grade`, `edit__remove_look` (CDL in a new colour version) | Live-tested | Not tested |
 | Film looks, LUTs | `edit__film_look`, `edit__make_lut` (thirteen looks, or one learned from your pictures; [guide](COLOR_GRADING.md)) | Live-tested | Not tested |
 | Movement, effects | `edit__add_effect` (push, pan, punch, shake, vignette, blur, box, flash, zoom blur, glitch, halftone, glow, grain through Fusion) | Movement and vignette live-tested; the new effects through the bridge only | Not tested |
+| Fusion recipes | `edit__apply_recipe` | **Automated only** | Not tested |
+| Creative director | `create__*` | Files: tested with real FFmpeg. Reading Resolve's abilities and running plans: **automated only** | Not tested |
 | Rough cut | `edit__rough_cut` (silences, scene changes or your ranges) | Live-tested | Not tested |
 | Markers | `edit__add_markers`, `edit__add_audio_markers` | Live-tested | Not tested |
 | Captions | `edit__add_captions` (exact length Text+ cards) | Live-tested | Not tested |
@@ -239,6 +266,7 @@ Resolve's behaviour.
 ```
 Claude ──> unified_server.py ─┬─> resolve__  upstream engine ──────────────> Resolve Studio
                               ├─> legacy__   mcp_server.py ──┐
+                              ├─> create__   creative/ (plans) ──> edit__
                               ├─> edit__     editor_tools.py ─┴─ files ──> resolve_bridge.lua (inside Resolve)
                               └─> media__    FFmpeg / faster-whisper on your files
 ```
@@ -261,7 +289,8 @@ python -m unittest discover -s tests -v
 python tests/smoke.py
 ```
 
-These run every `edit__` and `legacy__` tool through the real Lua bridge and a fake Resolve, over both the 21.1 and
+`tests/test_creative.py` checks the creative modules on made-up films and songs, and one whole project from reference to lessons.
+The others run every `edit__` and `legacy__` tool through the real Lua bridge and a fake Resolve, over both the 21.1 and
 21.2 reply paths, and the `media__` tools on small files made with FFmpeg. Tests that need `lupa` or FFmpeg are skipped
 if it's missing. Transcription uses a fake model. A pass shows our code is consistent, not that Resolve agrees.
 

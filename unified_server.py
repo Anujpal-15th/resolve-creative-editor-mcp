@@ -38,6 +38,9 @@ several changes. Never rebuild a whole timeline, never delete clips without aski
 Do not mix legacy__ and resolve__ edits on one timeline. Read resolve__knowledge for editorial, colour and audio craft.
 To judge composition look at edit__review_framing pictures, then use edit__fix_framing.
 For colour use edit__review_color, then edit__grade, then edit__film_look for a style. Movement and effects: edit__add_effect, as the last step on a clip.
+For anything creative (a reel, a film from raw footage, a reference to learn from) begin with create__project action=start and follow its order:
+principles, three original concepts, one choice, a plan, the edit, create__critique, lessons. Never copy a reference; never promise what
+create__capabilities says is missing. Save what the user likes and rejects with create__library.
 You cannot hear audio: say so rather than implying it."""
 
 class Child:
@@ -177,10 +180,18 @@ def _edit_tools() -> list[dict[str, Any]]:
     return [_prefix_tool(t, "edit__") for t in editor_tools.TOOLS]
 
 
-def _run_edit_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    import editor_tools
+def _create_tools() -> list[dict[str, Any]]:
+    from creative import tools
+    return [_prefix_tool(t, "create__") for t in tools.TOOLS]
+
+
+def _run_edit_tool(name: str, args: dict[str, Any], create: bool = False) -> dict[str, Any]:
+    if create:
+        from creative import tools as runner
+    else:
+        import editor_tools as runner
     try:
-        result = editor_tools.run(name, {k: v for k, v in args.items() if k != "backup"})  # only batch may skip backups
+        result = runner.run(name, {k: v for k, v in args.items() if k != "backup"})  # only batch may skip backups
         content = []
         for image in result.pop("_images", []):
             content += [{"type": "text", "text": image["label"]},
@@ -289,6 +300,9 @@ class Gateway:
         for tool in _edit_tools():
             tools.append(tool)
             self.tool_routes[tool["name"]] = ("edit", tool["name"].replace("edit__", ""))
+        for tool in _create_tools():
+            tools.append(tool)
+            self.tool_routes[tool["name"]] = ("create", tool["name"].replace("create__", ""))
         return {"tools": tools}
 
     def handle(self, msg: dict[str, Any]) -> dict[str, Any] | None:
@@ -327,8 +341,8 @@ class Gateway:
             backend, original = route
             if backend == "media":
                 return _run_media_tool(original, args)
-            if backend == "edit":
-                return _run_edit_tool(original, args)
+            if backend in ("edit", "create"):
+                return _run_edit_tool(original, args, backend == "create")
             if backend == "legacy" and original in GUARDED_LEGACY:
                 if args.get("confirm") is not True:
                     return {"isError": True, "content": [{"type": "text", "text":

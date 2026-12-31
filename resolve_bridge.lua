@@ -1074,6 +1074,67 @@ function OPS.add_fx(a)
   return OPS.fx_info({ item_ids = { a.item_id } })[1]
 end
 
+-- A small node graph from creative/recipes.py: nodes = {{id, tool, inputs, keys, from = {input = id}}}, "clip" being the picture coming
+-- in; the last node goes to MediaOut. Only drawing tools are listed: nothing here can read or write files or run scripts.
+local GRAPH = { Transform = true, Blur = true, BrightnessContrast = true, EllipseMask = true, RectangleMask = true, SoftGlow = true,
+                Custom = true, Merge = true, Background = true, TextPlus = true, pEmitter = true, pRender = true }
+function OPS.add_graph(a)
+  local it = find_item(a.item_id)
+  if fx_tools(it) > 0 or it:GetFusionCompCount() > 1 then error("this clip already has a Fusion composition", 0) end
+  if #(a.nodes or {}) == 0 then error("the graph is empty", 0) end
+  for _, n in ipairs(a.nodes) do if not GRAPH[n.tool] then error("tool not allowed: " .. tostring(n.tool), 0) end end
+  local empty = each(it:GetFusionCompNameList())[1]
+  local comp = it:AddFusionComp()
+  if not comp then error("Resolve did not add a Fusion composition", 0) end
+  local mine
+  for _, name in ipairs(each(it:GetFusionCompNameList())) do if name ~= empty then mine = name end end
+  local ok, err = pcall(function()
+    local first = comp:GetAttrs().COMPN_RenderStartTime
+    local source, sink = comp:FindTool("MediaIn1"), comp:FindTool("MediaOut1")
+    if not source or not sink or not first then error("unexpected new composition", 0) end
+    local made, last = { clip = source }, nil
+    for _, n in ipairs(a.nodes) do
+      local tool = comp:AddTool(n.tool, -32768, -32768)
+      if not tool then error("Fusion did not add " .. n.tool, 0) end
+      local inputs = n.inputs or {}
+      if inputs.Width and inputs.Height and not n.tool:match("Mask$") then
+        tool:SetInput("UseFrameFormatSettings", 0)  -- first, or Fusion ignores Width and Height
+        if n.tool ~= "pRender" then tool:SetInput("Depth", 1) end  -- 8 bits: full-size float pictures fill small memories
+      end
+      if inputs.Font then tool:SetInput("Font", inputs.Font) end  -- before Style, which depends on it
+      for k, v in pairs(inputs) do if k ~= "Font" then tool:SetInput(k, v) end end
+      for k, keys in pairs(n.keys or {}) do animate(tool, k, keys, first) end
+      for input, id in pairs(n.from or {}) do
+        if not made[id] then error("node " .. tostring(n.id) .. " needs " .. tostring(id) .. ", which comes later or not at all", 0) end
+        tool:ConnectInput(input, made[id])
+      end
+      made[n.id], last = tool, tool
+    end
+    sink:ConnectInput("Input", last)
+    local final = FX_PREFIX .. a.name .. " [" .. table.concat(tools_in(comp), ",") .. "]"
+    if not it:RenameFusionCompByName(mine, final) then error("could not name the composition", 0) end
+    mine = final
+    if empty and not it:DeleteFusionCompByName(empty) then error("could not replace the empty composition", 0) end
+  end)
+  if not ok then
+    drop_comp(it, mine)
+    error(tostring(err), 0)
+  end
+  return OPS.fx_info({ item_ids = { a.item_id } })[1]
+end
+
+-- What this Resolve has: edition, Fusion tools by id, and font families. Changes nothing.
+function OPS.capabilities(a)
+  local fu, product, tools, fonts = fusion, try(resolve, "GetProductName"), {}, {}
+  for _, id in ipairs(a.tools or {}) do
+    local ok, attrs = pcall(function() return fu:GetRegAttrs(id) end)
+    if ok then tools[id] = attrs ~= nil and attrs ~= false end  -- a failed question is left out: unknown, not missing
+  end
+  local ok, list = pcall(function() return fu.FontManager:GetFontList() end)
+  if ok and type(list) == "table" then for family in pairs(list) do if type(family) == "string" then fonts[#fonts + 1] = family end end end
+  return { version = resolve:GetVersionString(), product = product, studio = product and product:match("Studio") ~= nil, tools = tools, fonts = fonts }
+end
+
 -- One composition on a clip drawn on a full-size transparent canvas, so a small source keeps its pixels.
 -- card: the clip, cropped and turned, flying towards the camera at a steady speed. On frame f of the clip it is
 --   k / (t0 - f) canvas widths wide and (x, y) card widths from the vanishing point. white = {hold, fade} opens it white.
@@ -1422,7 +1483,7 @@ end
 -- nobody waits for any more does no harm, and its answer is ack enough. Reads that can take long still ack.
 local READS = {}
 for _, k in ipairs({ "get_state", "list_timelines", "list_timeline_items", "list_markers", "item_details", "audio_modes",
-                     "grade_info", "fx_info" }) do READS[k] = true end
+                     "grade_info", "fx_info", "capabilities" }) do READS[k] = true end
 local function quick_read(op, args)
   if not READS[op] then return false end
   if #(args and args.item_ids or {}) > 50 then return false end

@@ -1,6 +1,6 @@
 ---
 name: resolve-creative-editor
-description: Use when the user wants anything done in DaVinci Resolve - cutting, trimming or moving clips, a reel or rough cut, recreating a reference video, colour grading, film looks or LUTs, framing, effects, titles, captions, transitions, audio levels or checking a render - or when the Resolve bridge isn't running or an edit__ or legacy__ call fails.
+description: Use when the user wants anything done in DaVinci Resolve - cutting, trimming or moving clips, a reel or rough cut, recreating a reference video, colour grading, film looks or LUTs, framing, effects, titles, captions, transitions, audio levels or checking a render - when they want ideas, a creative direction or a film from raw footage, a reference studied, music or shots chosen, or an edit reviewed - or when the Resolve bridge isn't running or an edit__ or legacy__ call fails.
 ---
 
 # Editing in DaVinci Resolve
@@ -44,6 +44,40 @@ ask the user to start a new session: the client dropped the connection. If they 
 | Render, when asked | `legacy__list_render_presets`, `legacy__queue_render`, `legacy__start_render`; repeat `legacy__render_status` until the job is complete, then `edit__qc_file` |
 | Several changes | `edit__batch` |
 
+## Creative work: be the director
+For a reel, a film from raw footage, a reference to learn from or "something good", don't wait for instructions. `create__project` keeps every decision,
+so work can stop and continue. An exact recreation, or one named change ("trim this clip"), skips this section.
+
+1. **start** with the brief. It returns lessons that fit, the user's taste and what this computer can do. Obey rejected choices.
+2. **Look:** `create__analyze` on the reference, `create__choose_assets` on footage (roles) and music (energy curve). Judge the sheets yourself.
+3. **blueprint:** eight aspects, each with what is there, why it works, and the principle. List what may not be copied.
+4. **concepts:** three that differ in story, feeling and opening. Show them with your pick. **choose** with `chosen_by_user=true` only if the user picked;
+   if they said "you decide", decide and say why.
+5. Unsure which way? `create__previews` with 2-4 real alternatives.
+6. Open the timeline, or import the clips and create one, **before** planning. **plan:** `edit__` steps, each with a purpose, `needs` (abilities) and a `fallback`. Cut to the music's changes and phrases before any effect.
+   Then **run** (preview) and, after a yes, **run** with `confirm=true`. It makes the one backup itself (no `edit__snapshot_timeline`), stops at a failure and continues from there.
+7. Export a small file when the user agrees to a render, `create__critique` it, answer its story questions, fix, look again.
+8. **finish** with lessons; ask what they liked, and save it with `create__library action=feedback`.
+
+| Job | Tool |
+|---|---|
+| Is this possible here, and how | `create__capabilities action=need` **before** promising it |
+| Title, lower third, spotlight, hide a name, dust, bloom, light sweep, blur around a subject (`follow_window`), blurred bars beside an upright clip (`soft_background`) | `create__recipes`, then `edit__apply_recipe` with the settings in `controls`; record how it looked with `worked` |
+| Grain, hiss, shake, wandering frame rate | `create__clean_clip` on the source file (path: `legacy__list_media`): preview first. Then `legacy__import_media` the new file and replace the shot with it, same source frames |
+| Font for a mood, sound for a moment | `create__choose_assets` |
+
+"Registered" means Resolve has the tool, not that a result was seen. "Unknown" means Resolve wasn't there to ask.
+
+### Adding a missing capability
+When `need` says `gap` and no simpler idea serves the story as well:
+1. **Record** it: `create__capabilities action=gap` with the project and step.
+2. **Build** the smallest original solution: a recipe in `creative/recipes.py`, a filter in `creative/cleanup.py`, or a bridge operation. Reuse code only under a licence
+   compatible with MIT and name it in `THIRD_PARTY_NOTICES.md`. Never unlock, imitate a licence for, or work around Studio features. Ask before installing anything.
+3. **Test** it: an automated test that fails without it, then real pictures from Resolve in a test project. Not live-tested? Write that down.
+4. **Share** it only if this folder is the user's own repository and they agreed: a branch, tests, a pull request; never straight to `main`, never footage or names.
+5. **Close** it: `action=solved` with the test as evidence, then `create__project action=run` continues the edit. New code needs a new session of the server first.
+If it can't be built well in reasonable time, say so and use the fallback. An honest simpler edit beats a broken effect.
+
 ## Order of work
 1. **Ask once** for what you can't see: which story or day, length, wide or vertical, which clips. Then start.
 2. **Reel, reference or "something amazing":** read `edit__creative_guide` before choosing shots (it works without Resolve).
@@ -70,7 +104,8 @@ ask the user to start a new session: the client dropped the connection. If they 
 | Every change is slow on a busy timeline | Resolve redraws the frame under the playhead each time. Park it on a simple frame with `legacy__goto_timecode` first |
 | The same picture comes back for different timecodes | Resolve is on the Deliver page or behind. Ask the user to open the Edit page, then export the frame again |
 | Subtitles for a trimmed clip | Times follow the source file, not the cut. Transcribe the finished audio, or pass corrected `segments` |
-| Power windows, tracking, your own keyframes | These tools can't. Give the user the steps |
+| Power windows, tracking, your own keyframes | `edit__apply_recipe` spotlight or follow_window covers simple cases. Exact tracking and Color page windows: give the user the steps |
+| `create__project` step is `unknown` | Resolve stopped answering in the middle. Look at the timeline, then set the step to `done` or `pending`. Never just run it again |
 
 ## Limits
 - Source footage is read-only. Delete clips or timelines only when the user named them.

@@ -395,6 +395,22 @@ class On211(unittest.TestCase):
         note = self.edit("add_effect", "preview", item_id=i, effects=[{"type": "halftone"}, {"type": "focus_in"}])
         self.assertIn("halftone, focus_in", str(note["_operation"]["warnings"]))
 
+    def test_edit_recipe(self):  # every recipe: tests/test_creative.py
+        self.picture()
+        i = self.place()["id"]
+        look = {"item_id": i, "recipe": "title", "controls": {"text": "Home"}}
+        self.assertEqual(self.edit("apply_recipe", "preview", **look)["plan"]["controls"]["text"], "Home")
+        self.assertEqual(E._b("fx_info", item_ids=[i])[0]["comps"], [])
+        self.assertEqual(self.edit("apply_recipe", **look, confirm=True)["_operation"]["verification"], "passed")
+        self.edit("apply_recipe", "blocked", **look, confirm=True)
+        self.edit("remove_look", item_ids=[i], what="effect", confirm=True)
+        for bad in ("Saver", "Fuse.x", "RunScript"):  # nothing that writes files or runs code
+            with self.assertRaises(Exception):
+                E._b("add_graph", item_id=i, name="x", nodes=[{"id": "a", "tool": bad, "from": {"Input": "clip"}}])
+        with self.assertRaises(Exception):  # a graph that can't be finished leaves nothing behind
+            E._b("add_graph", item_id=i, name="x", nodes=[{"id": "a", "tool": "Blur", "from": {"Input": "missing"}}])
+        self.assertEqual(E._b("item_details", item_ids=[i])[0]["fusion_tools"], 0)
+
     def test_creative_guide(self):
         self.assertIn("Cinematic", self.edit("creative_guide", status=None)["guide"])
 
