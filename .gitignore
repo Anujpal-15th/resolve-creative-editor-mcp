@@ -10,3 +10,5 @@ scratch/
 .mcp.json
 
 .mcp.json.setup-generated
+# node template stills hold pictures of somebody's video
+templates/

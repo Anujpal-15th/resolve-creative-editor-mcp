@@ -142,7 +142,7 @@ function Timeline:DeleteClips(l) local ok = dc(self, l)
     def test_grade_lost_in_the_final_copy_is_not_a_success(self):
         self.start("""local cg, k = Item.CopyGrades, 0
 function Item:CopyGrades(to) k = k + 1; if k == 2 then return false end; return cg(self, to) end
-function Item:GetNumNodes() return self.grade or "none" end""")
+function Item:GetNumNodes() return self.nodes[1].grade or "none" end""")
         i = self.place()["id"]
         self.legacy("set_grade", item_ids=[i], slope="2 2 2")
         self.edit("move_item", "failed", item_id=i, record=START + 200, confirm=True)
@@ -389,7 +389,7 @@ function Item:AddVersion(name) k = k + 1; if k == 2 then return false end; retur
 
     def test_new_version_that_drops_the_grade_is_reported(self):
         self.start("""local av = Item.AddVersion
-function Item:AddVersion(name) av(self, name); self.grade = nil; return true end""")
+function Item:AddVersion(name) av(self, name); self.nodes[1].grade = nil; return true end""")
         self.picture()
         self.luts()
         i = self.place()["id"]
@@ -616,7 +616,7 @@ function Timeline:SetSetting() return false end""")
         a, b = self.place()["id"], self.place(START + 60)["id"]
         sound = next(x["id"] for x in E._items() if x["track_type"] == "audio")
         for tool, args in (("copy_grade", {"from_id": a, "to_ids": [b]}), ("normalize_audio", {"item_ids": [sound]}), ("set_speed", {"item_id": b, "percentage": 50})):
-            self.assertIn(self.edit(tool, **args, confirm=True)["snapshot"], E._b("list_timelines"))
+            self.assertIn(self.edit(tool, None, **args, confirm=True)["snapshot"], E._b("list_timelines"))
 
     def test_error_half_way_names_the_backup(self):
         self.start()

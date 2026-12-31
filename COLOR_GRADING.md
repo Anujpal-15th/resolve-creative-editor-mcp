@@ -37,6 +37,16 @@ put the look on, ask for a lower strength instead.
 A LUT is always the *last* thing a node does. So the wheels on the same node change the picture **before** the look, which
 is exactly what you want for small corrections.
 
+**One node per correction.** `edit__node_grade` writes exposure, white balance, contrast, look and saturation to separate labelled nodes, so you can change or
+switch off one without touching the others. Free Resolve can't add or name nodes by script, so make the empty tree once:
+
+1. Color page, on a clip without a grade: six nodes in a row (Alt+S adds one). Right-click each > *Node Label*: `Exposure`, `White Balance`, `Contrast`, `Skin`,
+   `Look`, `Output`. Leave them all empty.
+2. Right-click the picture > *Grab Still*. In the Gallery right-click the still > *Export*, and save it as `.drx` in the project's `templates` folder. A still also
+   holds a picture of your video, so that folder is never committed.
+
+Skin stays empty: a script can't select skin, and a correction there would change the whole picture. Use a qualifier on that node by hand.
+
 ## 2. Colour theory in five minutes
 
 - **Every colour has three parts:** hue (which colour), saturation (how strong) and brightness. Decide which of the three is

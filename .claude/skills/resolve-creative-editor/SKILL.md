@@ -37,6 +37,7 @@ ask the user to start a new session: the client dropped the connection. If they 
 | Sound, transitions | `edit__set_audio`, `edit__normalize_audio`, `edit__set_fades`, `edit__add_transition` |
 | Framing | `edit__review_framing`, then `edit__fix_framing` |
 | Colour | `edit__review_color`, `edit__grade` (`match_to` matches a neighbour), then `edit__film_look` |
+| Colour the user wants to adjust node by node | `edit__node_grade`, instead of those two; says what to do if the template still is missing |
 | Movement, effects | `edit__add_effect`; take off with `edit__remove_look` |
 | Text on the picture | `edit__add_captions` |
 | Real subtitle track | `edit__export_srt`; the user imports it: File > Import > Subtitle |

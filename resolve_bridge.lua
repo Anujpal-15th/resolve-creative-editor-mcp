@@ -927,7 +927,7 @@ function OPS.grade_info(a)
     local g = try(it, "GetNodeGraph")
     local n = g and try(g, "GetNumNodes")
     local nodes = {}
-    for k = 1, n or 0 do nodes[k] = { tools = each(try(g, "GetToolsInNode", k)), lut = try(g, "GetLUT", k) or "" } end
+    for k = 1, n or 0 do nodes[k] = { label = try(g, "GetNodeLabel", k) or "", tools = each(try(g, "GetToolsInNode", k)), lut = try(g, "GetLUT", k) or "" } end
     local v = try(it, "GetCurrentVersion")
     out[i] = { id = it:GetUniqueId(), nodes = nodes, known = g ~= nil and n ~= nil and type(g.GetToolsInNode) ~= "nil",
                version = type(v) == "table" and v.versionName or nil, remote = type(v) == "table" and v.versionType == 1 or false, versions = each(try(it, "GetVersionNameList", 0)) }
@@ -965,6 +965,37 @@ function OPS.apply_lut(a)
   if why then
     it:LoadVersionByName(was.versionName, 0)
     error(why .. "; the clip is back on " .. was.versionName, 0)
+  end
+  return { ok = true }
+end
+
+-- A node tree from a still, in a new colour version, with each correction in the node of its name. Free Resolve can't add or name nodes,
+-- so the tree has to come from the still. write = {{node = name, slope.. | lut = path}}. Anything unexpected: back to the old version.
+function OPS.apply_node_tree(a)
+  local it = find_item(a.item_id)
+  local was = try(it, "GetCurrentVersion")
+  if type(was) ~= "table" or not try(it, "AddVersion", a.version, 0) then error("Resolve did not add a colour version, so nothing was changed", 0) end
+  local ok, why = pcall(function()
+    if not it:GetNodeGraph():ApplyGradeFromDRX(a.path, 0) then error("Resolve did not load the node template", 0) end
+    local g, at = it:GetNodeGraph(), {}
+    for k = 1, g:GetNumNodes() do
+      at[(g:GetNodeLabel(k) or ""):match("^%s*(.-)%s*$")] = k
+      if (a.labels[k] or "") ~= (g:GetNodeLabel(k) or ""):match("^%s*(.-)%s*$") or #each(g:GetToolsInNode(k)) > 0 or (g:GetLUT(k) or "") ~= "" then
+        error("the template must have six empty nodes called " .. table.concat(a.labels, ", "), 0)
+      end
+    end
+    if g:GetNumNodes() ~= #a.labels then error("the template must have six empty nodes called " .. table.concat(a.labels, ", "), 0) end
+    for _, w in ipairs(a.write) do
+      local k, done = at[w.node], nil
+      if w.lut then done = it:SetLUT(k, w.lut)
+      else done = it:SetCDL({ NodeIndex = tostring(k), Slope = w.slope, Offset = w.offset, Power = w.power, Saturation = w.saturation }) end
+      if not done then error("Resolve did not write to the " .. w.node .. " node", 0) end
+    end
+  end)
+  if not ok then
+    it:LoadVersionByName(was.versionName, 0)
+    local now = try(it, "GetCurrentVersion")
+    error(tostring(why) .. (type(now) == "table" and now.versionName == was.versionName and "; the clip is back on " or "; the clip could NOT be put back on ") .. was.versionName, 0)
   end
   return { ok = true }
 end
@@ -1009,26 +1040,26 @@ local function drop_comp(it, name)
   return it:DeleteFusionCompByName(name) and true or false
 end
 
-local function spline(owner, input, keys, column, first)
+local function spline(owner, input, keys, column, first, steady)
   owner:AddModifier(input, "BezierSpline")
   local s = owner[input]:GetConnectedOutput():GetTool()
   local points = {}
   for i, k in ipairs(keys) do
     local f, v, before, after = first + k[1], k[column], keys[i - 1], keys[i + 1]
     points[f] = { v }
-    -- Level handles a third of the way, measured from the key itself: eases in and out.
-    if after then points[f].RH = { (after[1] - k[1]) / 3, 0 } end
-    if before then points[f].LH = { -(k[1] - before[1]) / 3, 0 } end
+    -- Handles a third of the way, measured from the key itself. Level: eases in and out. steady: straight to the next key.
+    if after then points[f].RH = { (after[1] - k[1]) / 3, steady and (after[column] - v) / 3 or 0 } end
+    if before then points[f].LH = { -(k[1] - before[1]) / 3, steady and (before[column] - v) / 3 or 0 } end
   end
   s:SetKeyFrames(points, true)  -- true: replaces the key AddModifier leaves at the playhead
 end
 
-local function animate(tool, input, keys, first)
-  if keys[1][3] == nil then return spline(tool, input, keys, 2, first) end
+local function animate(tool, input, keys, first, steady)
+  if keys[1][3] == nil then return spline(tool, input, keys, 2, first, steady) end
   tool:AddModifier(input, "XYPath")
   local xy = tool[input]:GetConnectedOutput():GetTool()
-  spline(xy, "X", keys, 2, first)
-  spline(xy, "Y", keys, 3, first)
+  spline(xy, "X", keys, 2, first, steady)
+  spline(xy, "Y", keys, 3, first, steady)
 end
 
 function OPS.add_fx(a)
@@ -1101,12 +1132,13 @@ function OPS.add_graph(a)
         tool:SetInput("UseFrameFormatSettings", 0)  -- first, or Fusion ignores Width and Height
         if n.tool ~= "pRender" then tool:SetInput("Depth", 1) end  -- 8 bits: full-size float pictures fill small memories
       end
-      if inputs.Font then tool:SetInput("Font", inputs.Font) end  -- before Style, which depends on it
-      for k, v in pairs(inputs) do if k ~= "Font" then tool:SetInput(k, v) end end
-      for k, keys in pairs(n.keys or {}) do animate(tool, k, keys, first) end
+      local early = { "Font", "Style", "Region", "OutputMode" }  -- choices that decide which other settings and connections exist
+      for _, k in ipairs(early) do if inputs[k] ~= nil then tool:SetInput(k, inputs[k]) end; early[k] = true end
+      for k, v in pairs(inputs) do if not early[k] then tool:SetInput(k, v) end end
+      for k, keys in pairs(n.keys or {}) do animate(tool, k, keys, first, n.steady) end
       for input, id in pairs(n.from or {}) do
         if not made[id] then error("node " .. tostring(n.id) .. " needs " .. tostring(id) .. ", which comes later or not at all", 0) end
-        tool:ConnectInput(input, made[id])
+        if tool:ConnectInput(input, made[id]) == false then error("Fusion would not connect " .. tostring(id) .. " to " .. tostring(n.id), 0) end
       end
       made[n.id], last = tool, tool
     end

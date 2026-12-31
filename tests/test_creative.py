@@ -199,6 +199,32 @@ class Recipes(unittest.TestCase):
             with self.assertRaises(ValueError, msg=(name, bad)):
                 recipes.build(name, bad, 90, (1920, 1080), (1920, 1080))
 
+    def test_the_default_blur_really_covers_what_it_should_hide(self):
+        """Live, the default left a window readable: its soft edge was wider than the window itself."""
+        for width, tall, soft in ((0.06, 1.2, None), (0.02, 0.3, None), (0.25, 1.2, 0.8), (0.12, 3, 0.02)):
+            controls = {"path": [[0, 0.5, 0.5], [89, 0.5, 0.5]], "effect": "blur", "width": width, "tall": tall, **({} if soft is None else {"soft": soft})}
+            window, blur = recipes.build("follow_window", controls, 90, (1920, 1080), (1920, 1080))[0]
+            full = [window["inputs"][k] / 2 - window["inputs"]["SoftEdge"] for k in ("Width", "Height")]  # inside this the blur is at full strength
+            self.assertGreater(min(full), 0, controls)
+            self.assertLessEqual((width / 2 / full[0]) ** 2 + (width * tall / 2 / full[1]) ** 2, 1, controls)  # the corners too
+            self.assertGreaterEqual(blur["inputs"]["XBlurSize"], 40, controls)
+        outside = recipes.build("follow_window", {"path": [[0, 0.5, 0.5], [89, 0.5, 0.5]]}, 90, (1920, 1080), (1920, 1080))[0][0]
+        self.assertEqual((outside["inputs"]["Invert"], outside["inputs"]["Width"]), (1, 0.25))  # keeping a subject sharp is as before
+
+    def test_light_sweep_is_out_of_the_picture_before_and_after(self):
+        """Live, a wide steep beam stayed on screen for the whole clip."""
+        for w, h in ((1920, 1080), (1080, 1920)):
+            for width in (0.02, 0.12, 0.6):
+                for angle in (-60, 0, 20, 60):
+                    _, beam, _ = recipes.build("light_sweep", {"width": width, "angle": angle}, 90, (w, h), (1920, 1080))[0]
+                    nx, ny, reach = math.cos(math.radians(angle)), math.sin(math.radians(angle)), width / 2 + beam["inputs"]["SoftEdge"]
+                    sides = []
+                    for _, x, y in beam["keys"]["Center"]:  # how far each corner of the picture is from the middle of the beam, in picture widths
+                        far = [(cx - x) * nx + (cy - y) * h / w * ny for cx in (0, 1) for cy in (0, 1)]
+                        self.assertGreaterEqual(min(map(abs, far)), reach - 1e-4, (w, width, angle))
+                        sides.append(far[0] > 0)
+                    self.assertNotEqual(*sides)  # and it crosses in between
+
 
 class Seeing(unittest.TestCase):
     @classmethod
@@ -359,7 +385,7 @@ class WholeWorkflow(unittest.TestCase):
         self.assertEqual((have["resolve"]["edition"], have["resolve"]["answered_now"]), ("free", True))
         self.assertIn("Arial", have["fonts"])
         self.assertTrue(have["fusion_tools"]["Merge"])
-        self.assertFalse(have["fusion_tools"]["RemoveNoise"])
+        self.assertEqual([k for k, v in have["fusion_tools"].items() if not v], ["RemoveNoise"])  # the planar tracker is there on free Resolve
 
     def test_every_recipe_goes_onto_a_clip_and_off_again(self):
         def spare(*_):
@@ -375,6 +401,16 @@ class WholeWorkflow(unittest.TestCase):
                 self.edit("apply_recipe", "preview", item_id=item["id"], recipe=name, controls=controls)
                 r = self.edit("apply_recipe", None, item_id=item["id"], recipe=name, controls=controls, confirm=True)
             self.assertEqual(r["_operation"]["status"], "success", (name, r))
+            made, quarter = self.host.noted("comp"), self.host.noted("quarter")
+            self.host.notes.clear()
+            self.assertIn("uses MediaIn", made, name)  # the output leads back to the clip
+            self.assertGreater(len([x for x in made if "=" in x or x.endswith(" moves")]), 0, name)
+            if name == "dust":  # live, it was invisible: a 3D scene of single points
+                for setting in ("pRender.OutputMode=TwoD", "pEmitter.Style=ParticleStyleBlob", "pEmitter.Region=RectRgn", "pEmitter.RectRgn.Width=1"):
+                    self.assertIn(setting, made)
+            if name == "follow_window":  # a steadily moving subject must stay inside the window between two points
+                a, b = controls["path"][0][1], controls["path"][1][1]
+                self.assertAlmostEqual(float(quarter[-1]), a + (b - a) / 4, places=4)
             self.edit("remove_look", item_ids=[item["id"]], what="effect", confirm=True)
             self.assertFalse([c for c in E._b("fx_info", item_ids=[item["id"]])[0]["comps"] if c["name"].startswith(E.OURS)], name)
 

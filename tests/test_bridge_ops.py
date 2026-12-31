@@ -3,7 +3,7 @@
 Runs once per reply path (21.1 Fusion.prefs, 21.2 RunScript + CSV). Needs `lupa`; skipped without it.
 It proves our code calls and reads the API as written in the fake. It can't prove Resolve behaves like the fake.
 """
-import csv, json, os, pathlib, sys, tempfile, threading, time, unittest
+import csv, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
 try:
@@ -274,11 +274,41 @@ class On211(unittest.TestCase):
         self.edit("normalize_audio", "blocked", item_ids=[a], mode="nope")
         self.edit("normalize_audio", "preview", item_ids=[a], mode="YouTube")
         self.assertEqual(self.host.noted("normalize"), [])
-        self.edit("normalize_audio", item_ids=[a], mode="YouTube", independent=True, confirm=True)
+        r = self.edit("normalize_audio", "partial", item_ids=[a], mode="YouTube", independent=True, confirm=True)  # no real file to measure
+        self.assertIn("Resolve's own", r["_operation"]["warnings"][0])
         self.assertEqual(self.host.noted("normalize"), ["YouTube|independent"])
         self.edit("set_speed", "preview", item_id=v, percentage=50)
         self.edit("set_speed", item_id=v, percentage=50, confirm=True)
         self.assertIn("speed", self.edit("move_item", "blocked", item_id=v, record=START + 300)["reason"])
+
+    def sound(self, wave):
+        """A real 2 second file on the timeline: a tone, or a quiet tone with one loud click like the clip of the live test."""
+        path = os.path.join(tempfile.mkdtemp(), "voice.wav")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc='{wave}|{wave}':d=2", path], check=True)
+        self.legacy("import_media", paths=[path])
+        self.edit("place_clips", clips=[{"clip": "voice.wav", "start_frame": 0, "end_frame": 60, "record": START, "media_type": 2}], confirm=True)
+        return next(x["id"] for x in E._items() if x["track_type"] == "audio")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_loudness_target_is_reached_or_said_to_be_missed(self):
+        volume = lambda i: E._b("item_details", item_ids=[i])[0]["properties"]["AudioVolume"]
+        i = self.sound("0.06*sin(2513*t)")
+        loud = E._sound_of(E._b("list_media")[-1]["path"], 0, 2)["lufs"]
+        for target in (-14, -32):  # live, both gave the same volume
+            r = self.edit("normalize_audio", item_ids=[i], mode="YouTube", target_loudness=target, target_level=0, confirm=True)
+            self.assertAlmostEqual(loud + volume(i), target, delta=0.2)
+            self.assertAlmostEqual(r["reaches_lufs"], target, delta=0.2)
+            self.assertEqual(r["_operation"]["verification"], "passed")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_a_loud_peak_that_blocks_the_target_is_not_a_success(self):
+        i = self.sound("(0.01+0.94*between(t,1,1.002))*sin(2513*t)")
+        for call in ({"mode": "YouTube"}, {"target_loudness": -14}):
+            shown = self.edit("normalize_audio", "preview", item_ids=[i], **call)
+            self.assertLess(shown["plan"]["reaches_lufs"], -20)
+            r = self.edit("normalize_audio", "partial", item_ids=[i], confirm=True, **call)
+            self.assertLess(r["reaches_lufs"], -20)
+            self.assertIn("peak", " ".join(r["_operation"]["warnings"]))
 
     def test_edit_framing(self):
         i = self.place()["id"]
@@ -332,6 +362,59 @@ class On211(unittest.TestCase):
         self.legacy("set_grade", item_ids=[b], slope="2 2 2")  # the user's own grade
         self.assertIn("already has a grade", self.edit("grade", "blocked", fixes=[{"item_id": b, "look": "warm"}], confirm=True)["reason"])
         self.edit("remove_look", "blocked", item_ids=[b], what="grade", confirm=True)
+
+    def test_edit_node_grade(self):
+        folder, empty = tempfile.mkdtemp(), "{ label = '%s' }"
+        labels = ["Exposure", "White Balance ", "Contrast", "Skin", "Look", "Output"]  # the space was in a real template
+        nodes = ", ".join(empty % x for x in labels)
+        self.start(f"""STILLS["Mine v2_1.9.1.drx"] = {{ {nodes} }}
+STILLS["Mine_1.4.1.drx"] = {{ {{ label = "Exposure", lut = "x.cube" }}, {", ".join(empty % x for x in labels[1:5])} }}""")
+        self.picture()
+        a, b = self.place()["id"], self.place(START + 60)["id"]
+        fix = {"item_id": a, "exposure": 0.3, "neutral": [0.5, 0.5], "contrast": 0.1, "saturation": 0.9, "look": "mono_film"}
+        info = lambda i: E._b("grade_info", item_ids=[i])["items"][0]
+        with mock.patch.object(E, "TEMPLATES", folder), mock.patch.dict(os.environ, {"RESOLVE_LUT_DIR": tempfile.mkdtemp()}):
+            self.assertIn("no node template", self.edit("node_grade", "blocked", fixes=[fix])["reason"])
+            for name in ("Mine_1.4.1.drx", "Mine v2_1.9.1.drx", "notes.txt"):
+                open(os.path.join(folder, name), "wb").close()
+            shown = self.edit("node_grade", "preview", fixes=[fix])
+            self.assertEqual((shown["plan"]["template"], len(shown["_images"]), self.host.noted("still")), ("Mine v2_1.9.1", 1, []))
+            r = self.edit("node_grade", fixes=[fix], confirm=True)
+            self.assertIn(r["snapshot"], E._b("list_timelines"))
+            wrote = dict(x.split("=", 1) for x in self.host.noted("node"))
+            self.assertEqual([x.strip() for x in wrote], ["Exposure", "White Balance", "Contrast", "Output", "Look"])  # each its own, Skin none
+            self.assertIn("mono_film", wrote["Look"])
+            self.assertTrue(wrote["Output"].endswith("|0.9") and wrote["Contrast"].startswith("1.1 1.1 1.1|"), wrote)
+            e, w = ([float(v) for v in wrote[k].split("|")[0].split()] for k in ("Exposure", "White Balance "))
+            grey = [c * x * y for c, x, y in zip((0.5, 0.4, 0.3), e, w)]
+            self.assertAlmostEqual(e[0], 2 ** 0.3, places=3)
+            self.assertLess(max(grey) - min(grey), 0.001)  # measured after the exposure node, so grey really comes out grey
+            self.assertEqual([n["label"].strip() for n in info(a)["nodes"]], [x.strip() for x in labels])
+            for tool, args in (("grade", {"fixes": [{"item_id": a, "warmth": 1}]}), ("film_look", {"item_ids": [a], "look": "clean_film"}), ("node_grade", {"fixes": [fix]})):
+                self.assertIn("edit__remove_look", self.edit(tool, "blocked", confirm=True, **args)["reason"])  # they would write to the wrong node
+            ours = info(a)
+            ours["nodes"][3]["tools"] = ["Qualifier"]
+            self.assertIn("Skin", E._added(ours))  # skin work by hand on top is never hidden
+            self.edit("remove_look", item_ids=[a], what="grade", confirm=True)
+            self.assertEqual((info(a)["version"], len(info(a)["nodes"])), ("Version 1", 1))
+            r = self.edit("node_grade", "failed", fixes=[{"item_id": b, "exposure": 0.1}], template="Mine_1.4.1", confirm=True)
+            self.assertIn("six empty nodes", r["_operation"]["warnings"][0])
+            self.assertEqual((info(b)["version"], len(info(b)["nodes"])), ("Version 1", 1))
+            self.edit("node_grade", "blocked", fixes=[{"item_id": b, "exposure": 0.1}], template="../secret")
+            self.edit("node_grade", "blocked", fixes=[{"item_id": b}])  # nothing to change
+
+    def test_node_grade_that_stops_half_way_goes_back(self):
+        labels = ", ".join("{ label = '%s' }" % x for x in ("Exposure", "White Balance", "Contrast", "Skin", "Look", "Output"))
+        self.start(f"""STILLS["Mine v2.drx"] = {{ {labels} }}
+local set = Item.SetCDL
+function Item:SetCDL(c) if c.NodeIndex == "3" then return false end; return set(self, c) end""")
+        self.picture()
+        i, folder = self.place()["id"], tempfile.mkdtemp()
+        open(os.path.join(folder, "Mine v2.drx"), "wb").close()
+        with mock.patch.object(E, "TEMPLATES", folder):
+            r = self.edit("node_grade", "failed", fixes=[{"item_id": i, "exposure": 0.1, "contrast": 0.1}], confirm=True)
+        self.assertIn("Contrast", r["_operation"]["warnings"][0])
+        self.assertEqual(E._b("grade_info", item_ids=[i])["items"][0]["version"], "Version 1")
 
     def test_edit_looks(self):
         self.picture()

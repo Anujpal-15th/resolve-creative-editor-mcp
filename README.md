@@ -15,7 +15,7 @@ It works with the **free version** of Resolve and with **Studio**, through
 
 | | Resolve **free** | Resolve **Studio** |
 |---|---|---|
-| Main tools | `create__` (9), `edit__` (34), `legacy__` (31), `media__` (5) | the same, plus all 37 `resolve__` tools |
+| Main tools | `create__` (9), `edit__` (35), `legacy__` (31), `media__` (5) | the same, plus all 37 `resolve__` tools |
 | One-time Resolve setting | None | Preferences > General > External scripting using > **Local** |
 | Each time you open Resolve | Run one line in the Console ([step 3](#3-start-the-bridge)) | Nothing for `resolve__`; the line for `edit__` |
 
@@ -184,14 +184,15 @@ Resolve's behaviour.
 | Fades | `edit__set_fades` | Live-tested | Not tested |
 | Transitions | `edit__add_transition` | Native call live-tested (Cross Dissolve) | Upstream-tested |
 | Audio level, pan | `edit__set_audio` | Live-tested (volume) | Not tested |
-| Loudness | `edit__normalize_audio` | Modes read live; normalization **not run** | Upstream-tested |
+| Loudness | `edit__normalize_audio` (measured with FFmpeg, set as clip volume) | Resolve's own call live-tested and found to miss its target; the new way **automated only** | Upstream-tested |
 | Speed | `edit__set_speed` | Native call live-tested | Upstream-tested |
 | Grade | `edit__copy_grade`, `legacy__set_grade`, `legacy__set_lut` | Grade copy live-tested inside move | Not tested |
 | Framing | `edit__review_framing`, `edit__fix_framing` (zoom, position, level horizon) | Live-tested (720p and 4K clips, 1080p timeline) | Not tested |
 | Colour | `edit__review_color`, `edit__grade`, `edit__remove_look` (CDL in a new colour version) | Live-tested | Not tested |
+| One node per correction | `edit__node_grade` ([needs a still you make once](COLOR_GRADING.md)) | **Automated only**; the still itself loads live | Not tested |
 | Film looks, LUTs | `edit__film_look`, `edit__make_lut` (thirteen looks, or one learned from your pictures; [guide](COLOR_GRADING.md)) | Live-tested | Not tested |
 | Movement, effects | `edit__add_effect` (push, pan, punch, shake, vignette, blur, box, flash, zoom blur, glitch, halftone, glow, grain through Fusion) | Movement and vignette live-tested; the new effects through the bridge only | Not tested |
-| Fusion recipes | `edit__apply_recipe` | **Automated only** | Not tested |
+| Fusion recipes | `edit__apply_recipe` | Title, lower third, spotlight live-tested; dust, light sweep and the hiding blur were corrected after it and are **automated only** | Not tested |
 | Creative director | `create__*` | Files: tested with real FFmpeg. Reading Resolve's abilities and running plans: **automated only** | Not tested |
 | Rough cut | `edit__rough_cut` (silences, scene changes or your ranges) | Live-tested | Not tested |
 | Markers | `edit__add_markers`, `edit__add_audio_markers` | Live-tested | Not tested |
@@ -210,7 +211,7 @@ Resolve's behaviour.
   viewpoint, and each clip gets one fixed framing, so they can't follow someone walking.
 - **Keyframes:** they can't be read, so a moved or trimmed clip loses them. Animated clips are better moved by hand.
 - **Trimming in place:** free 21.1 has no `SetStart`/`SetEnd`, so move and trim rebuild the clip as described above.
-- **Power windows, qualifiers, adding nodes, reading a grade's values:** `edit__grade` and `edit__film_look` change the
+- **Power windows, qualifiers, adding or naming nodes, reading a grade's values:** `edit__node_grade` brings its nodes in from a still. All colour tools change the
   whole picture on ungraded clips; do the rest by hand. [How to grade](COLOR_GRADING.md) explains it.
 - **Log and HDR footage:** the looks expect Rec.709, so add a Color Space Transform to such clips by hand. `edit__grade` and
   `edit__film_look` then leave the clip alone, because they can't tell your transform from a grade: add the look by hand too, from

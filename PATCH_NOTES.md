@@ -1,5 +1,24 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Fixes from the first live test, and one node per correction (2027-01-01)
+
+The nine recipes and running a plan were tried on free Resolve 21.1. Most worked. Five things didn't, and each now has a test that fails without its fix:
+
+- **Dust** was invisible: the particles were single points in a 3D scene. Now they are soft round motes born all over a 2D picture. A connection
+  Fusion refuses is an error instead of an empty effect.
+- **`follow_window` with `effect=blur`** left the thing it should hide readable, because the soft edge was wider than the window. The whole box you ask for
+  now gets the full blur. The window moves steadily between its points instead of slowing down at each.
+- **Light sweep:** a wide or steep beam stayed on screen. It now starts and ends outside the picture at any width and angle.
+- **`edit__normalize_audio`** said it had worked while Resolve had only raised the clip to its loudest peak, far below -14 LUFS. The sound is now measured
+  with FFmpeg and the volume set from that; when a peak stops it, the answer is `partial` with the loudness it reaches.
+- **Planar tracker** was reported missing: free Resolve knows it as `Dimension.PlanarTracker`.
+
+New: `edit__node_grade` puts each correction in its own labelled node (Exposure, White Balance, Contrast, Skin, Look, Output), from a still you make once.
+See [COLOR_GRADING.md](COLOR_GRADING.md). A still with other or used nodes is refused and the clip goes back to its old version.
+
+- **Tested on the fake Resolve only:** everything above. Live, only two parts were seen: a still brings its labelled nodes in on free Resolve, and
+  a colour version can be left again. Writing to nodes 2 to 6 has not been tried in real Resolve.
+
 ## The creative director (2027-01-01)
 
 - Nine `create__` tools in one package, `creative/`: projects from brief to lessons, a library that remembers, capability check, analysis of references
