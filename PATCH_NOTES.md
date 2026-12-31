@@ -4,8 +4,8 @@
 
 The nine recipes and running a plan were tried on free Resolve 21.1. Most worked. Five things didn't, and each now has a test that fails without its fix:
 
-- **Dust** was invisible: the particles were single points in a 3D scene. Now they are soft round motes born all over a 2D picture. A connection
-  Fusion refuses is an error instead of an empty effect.
+- **Dust** was invisible: single points in a 3D scene. It is now built as round motes in a 2D picture, and a connection Fusion refuses is an error.
+  **Not solved: a second live test still showed no dust at all.** Don't use this recipe yet.
 - **`follow_window` with `effect=blur`** left the thing it should hide readable, because the soft edge was wider than the window. The whole box you ask for
   now gets the full blur. The window moves steadily between its points instead of slowing down at each.
 - **Light sweep:** a wide or steep beam stayed on screen. It now starts and ends outside the picture at any width and angle.
@@ -16,8 +16,9 @@ The nine recipes and running a plan were tried on free Resolve 21.1. Most worked
 New: `edit__node_grade` puts each correction in its own labelled node (Exposure, White Balance, Contrast, Skin, Look, Output), from a still you make once.
 See [COLOR_GRADING.md](COLOR_GRADING.md). A still with other or used nodes is refused and the clip goes back to its old version.
 
-- **Tested on the fake Resolve only:** everything above. Live, only two parts were seen: a still brings its labelled nodes in on free Resolve, and
-  a colour version can be left again. Writing to nodes 2 to 6 has not been tried in real Resolve.
+- **Live-tested** on free Resolve 21.1, one clip each: `edit__node_grade` (each correction in its own node, Skin empty, the picture within 0.2 of 255 levels
+  of the calculated one, a wrong still refused, undone with `edit__remove_look`), the hiding blur, a wide steep light sweep, both loudness outcomes and the
+  planar tracker. **Not live-tested:** `neutral` and the simple looks in `edit__node_grade`, several clips at once, and 21.2.
 
 ## The creative director (2027-01-01)
 

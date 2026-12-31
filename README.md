@@ -184,15 +184,15 @@ Resolve's behaviour.
 | Fades | `edit__set_fades` | Live-tested | Not tested |
 | Transitions | `edit__add_transition` | Native call live-tested (Cross Dissolve) | Upstream-tested |
 | Audio level, pan | `edit__set_audio` | Live-tested (volume) | Not tested |
-| Loudness | `edit__normalize_audio` (measured with FFmpeg, set as clip volume) | Resolve's own call live-tested and found to miss its target; the new way **automated only** | Upstream-tested |
+| Loudness | `edit__normalize_audio` (measured with FFmpeg, set as clip volume) | Live-tested | Upstream-tested |
 | Speed | `edit__set_speed` | Native call live-tested | Upstream-tested |
 | Grade | `edit__copy_grade`, `legacy__set_grade`, `legacy__set_lut` | Grade copy live-tested inside move | Not tested |
 | Framing | `edit__review_framing`, `edit__fix_framing` (zoom, position, level horizon) | Live-tested (720p and 4K clips, 1080p timeline) | Not tested |
 | Colour | `edit__review_color`, `edit__grade`, `edit__remove_look` (CDL in a new colour version) | Live-tested | Not tested |
-| One node per correction | `edit__node_grade` ([needs a still you make once](COLOR_GRADING.md)) | **Automated only**; the still itself loads live | Not tested |
+| One node per correction | `edit__node_grade` ([needs a still you make once](COLOR_GRADING.md)) | Live-tested | Not tested |
 | Film looks, LUTs | `edit__film_look`, `edit__make_lut` (thirteen looks, or one learned from your pictures; [guide](COLOR_GRADING.md)) | Live-tested | Not tested |
 | Movement, effects | `edit__add_effect` (push, pan, punch, shake, vignette, blur, box, flash, zoom blur, glitch, halftone, glow, grain through Fusion) | Movement and vignette live-tested; the new effects through the bridge only | Not tested |
-| Fusion recipes | `edit__apply_recipe` | Title, lower third, spotlight live-tested; dust, light sweep and the hiding blur were corrected after it and are **automated only** | Not tested |
+| Fusion recipes | `edit__apply_recipe` | Title, lower third, spotlight, light sweep and the hiding blur live-tested. **Dust doesn't show in real Resolve yet** | Not tested |
 | Creative director | `create__*` | Files: tested with real FFmpeg. Reading Resolve's abilities and running plans: **automated only** | Not tested |
 | Rough cut | `edit__rough_cut` (silences, scene changes or your ranges) | Live-tested | Not tested |
 | Markers | `edit__add_markers`, `edit__add_audio_markers` | Live-tested | Not tested |
