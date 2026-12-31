@@ -272,13 +272,13 @@ class Gateway:
             t = _prefix_tool(tool, "resolve__")
             tools.append(t)
             self.tool_routes[t["name"]] = ("resolve", tool["name"])
+        # Free Resolve hides the resolve__ timeline tools, so don't send the model to them.
+        advice = ("Fallback: prefer the matching edit__ tool when there is one." if self.upstream_mode == "offline" else
+                  "FALLBACK ONLY: prefer the matching resolve__ tool. Do not mix legacy__ and resolve__ timeline mutations in one edit.")
         for tool in (self.legacy.tools if self.legacy else []):
             if tool["name"] in {"probe_media", "extract_audio", "detect_silence", "transcribe_audio", "make_contact_sheet"}:
                 continue
-            t = _prefix_tool(
-                tool, "legacy__",
-                "FALLBACK ONLY: prefer the matching resolve__ tool. Do not mix legacy__ and resolve__ timeline mutations in one edit."
-            )
+            t = _prefix_tool(tool, "legacy__", advice)
             if tool["name"] in GUARDED_LEGACY:
                 t = _with_confirm(t)
             tools.append(t)
