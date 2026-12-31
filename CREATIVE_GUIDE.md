@@ -2,6 +2,36 @@
 
 Lessons from real edits made with this connector. Read it before making a reel or recreating a reference.
 
+## Learn from a reference, then leave it behind
+A reference shows **why** something works. Take the reason, never the pictures. (If the user asks for an exact recreation, do that instead.)
+1. **Measure, then look.** `create__analyze` gives cuts, pace, movement, light, colours and how the cuts sit on the music. Look at its sheet
+   and answer for each of the eight aspects: what is there, what does it do to a viewer, which rule could another film use?
+   "Orange and teal" is an observation. "Skin is the only warm thing, so the eye goes to people" is a principle.
+2. **Name what belongs to it alone** (`do_not_copy`): its shots, words, characters, song, logo, signature trick. None of it may return.
+3. **Three concepts that differ in story, feeling and first picture.** The same film in three colours is one concept. Test: swap the titles;
+   if nobody would notice, start again.
+4. **Choose for the footage that exists,** not for the best sentence. Say what each one risks.
+
+**No reference, only raw footage?** The footage is the brief. Sort it with `create__choose_assets`, look at the sheet and find its strongest
+feeling, the person who returns, and one picture that could end the film. Write the principles from that, then the three concepts.
+
+## Music first
+1. Map the song: sections, changes, phrases (`create__analyze`, `kind=music`, `voice=true` for singing).
+2. Give each section one job in the story **before** choosing shots for it. The strongest picture belongs to the biggest change.
+3. Cut on changes and between phrases first; use beats to fill, fewer in quiet parts. A cut on every beat is a metronome.
+4. Every transition answers "what changed: time, place, or mind?" No answer means a plain cut.
+5. Choosing a song: write the energy you want from opening to end as numbers (0.2, 0.5, 1, 0.4), then `create__choose_assets`, `kind=music`.
+   Use only music the user owns or that is licensed for this use (CC0, CC BY with the credit written down, YouTube Audio Library). Keep the
+   licence in a `song.licence.txt` beside the file. Unknown means ask.
+
+## Try before polishing
+When two directions could work, make 2-4 rough versions of 8-15 seconds with `create__previews`. They must differ in approach (where it starts, what
+it holds back, how it breathes), not in shot order. Pick by the first two seconds and by the feeling, not by the score. Polish only the winner.
+
+## The critic's order
+Story, then clarity, rhythm, continuity, polish. Fix the first broken one; polishing above a broken story is wasted. For each effect ask what is lost
+without it. A fault made on purpose stays: write down why with `create__project`, `action=note`.
+
 ## Before cutting
 1. **"Something amazing" means feeling, not gimmicks.** Real footage, a strong opening picture, movement that lands on the
    beat and one consistent grade. If there is a reference, follow its structure and timing closely, with the user's own footage.
@@ -42,6 +72,16 @@ Vary the lengths. A long calm shot is what makes the fast ones feel fast.
 - Fusion traps: the Custom tool's `sin()` takes **degrees**, and powers are written `a^b`. A picture zoomed inside Fusion keeps the
   parts outside the frame, which reappear when it is made smaller: add a Crop to the frame first.
 
+**Recipes** (`create__recipes`, `edit__apply_recipe`) are small node graphs: spotlight, follow_window, bloom, duotone, light_sweep, dust, title, lower_third,
+soft_background. How they are built, for making your own:
+- **Order:** picture -> repair -> mask -> correction -> Merge -> text last. The background input of a Merge decides the size of the result.
+- **Mask, don't cover.** Connect an ellipse or rectangle to `EffectMask`; soft edges of 0.15-0.3 look like light, hard ones like a sticker.
+- **Glow** is three steps: keep only the brightest parts, blur them, Merge with Screen. A glow over everything is fog.
+- **Following something:** look at frames, note where the subject is at a few moments, animate the mask through them. For hiding a name or plate,
+  check every frame; for real tracking the user presses Track in Fusion.
+- **Particles** need a source in the picture, few of them, slow, blurred a little. They are the heaviest thing here: short clips only.
+- **Text:** one property moves, 10-15 frames in, and it rests long enough to be read twice.
+
 ## Colour, in this order
 1. **Exposure and balance** for each shot, until they look like one day filmed by one camera.
 2. **Shape the light with masks:** lift the subject with a soft window, let the edges fall off a little. Strong dark edges suit
@@ -53,7 +93,12 @@ Vary the lengths. A long calm shot is what makes the fast ones feel fast.
 3. **One look over everything.** `travel_film` in `edit__film_look`: cool blacks, cream highlights, teal skies, olive greens.
 4. **Little glow and grain.** `edit__add_effect` works before the Color page, so the look also colours grain, glow, flashes and
    dots: judge them with the look on. Grain that shows in a small preview is too strong.
-5. Check skin, whites and the darkest shot. A warm look turns pure white flashes yellow, so start hand-made ones slightly blue.
+5. **Read the scopes** (`scopes=true` in `edit__review_color`): waveform touching the top or bottom means lost detail; two shots match when their
+   waveforms have the same height and shape; faces lie along the skin line of the vectorscope, whatever the skin colour. `skin_line_off_degrees`
+   beyond about 10 deserves a look, but wood and sand count as skin too.
+6. **Harmony:** one main hue, one accent. Opposite hues give tension, neighbours give calm. If the scene has no harmony, lower the saturation of
+   the odd colour before adding another.
+7. Check skin, whites and the darkest shot. A warm look turns pure white flashes yellow, so start hand-made ones slightly blue.
 
 ## Checks that found real mistakes
 - Look at the frame **on** every cut and one or two after it, and at every layer while it is partly covering another.
@@ -80,5 +125,7 @@ Vary the lengths. A long calm shot is what makes the fast ones feel fast.
 - Zoom in on small on-screen text that carries the joke, and keep captions off name tags and the game's own messages.
 
 ## Learning from each edit
+`create__project action=finish` asks for lessons and `create__library` keeps them on this computer, repeats counted once. What the user liked or turned down
+goes to `action=feedback`: that is taste, never a general rule.
 Note what went wrong and why. Fix the tool if the tool was at fault, with a test; otherwise add a line here. Write the general
 lesson only: never footage, frames, song or project names, folders, or anything about the person.

@@ -292,4 +292,8 @@ resolve = { EXPORT_OTIO = "otio", EXPORT_FCPXML_1_10 = "fcpxml", EXPORT_EDL = "e
   GetMediaStorage = function() return { AddItemListToMediaPool = function(_, paths) return pool:ImportMedia(paths) end } end,
   GetVersionString = function() return "fake" end, GetCurrentPage = function() return "edit" end,
   OpenPage = function(_, p) note("page", p); return true end }
+resolve.GetProductName = function() return "DaVinci Resolve" end
+-- What this fake owns: every Fusion tool but one, and two fonts.
+fusion.GetRegAttrs = function(_, id) if id ~= "RemoveNoise" then return { REGS_ID = id } end end
+fusion.FontManager = { GetFontList = function() return { Arial = { Bold = "" }, Impact = { Regular = "" } } end }
 add_timeline("Main")

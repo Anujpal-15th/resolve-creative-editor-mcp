@@ -47,6 +47,30 @@ def measure(px):
             "spread": [round(math.sqrt(sum((p[c] - mean[c]) ** 2 for p in px) / n), 4) for c in range(3)]}
 
 
+def skin(px):
+    """How far skin-coloured pixels lean from the vectorscope's skin line, in degrees: + towards yellow-green, - towards magenta. Wood, sand
+    and warm walls pass as skin too, so the picture decides whether a face is there."""
+    u = v = n = 0
+    for r, g, b in px:
+        y = r * LUMA[0] + g * LUMA[1] + b * LUMA[2]
+        if r > g > b * 0.95 and 0.2 < y < 0.92 and 0.06 < r - b < 0.55:
+            u, v, n = u + (b - y) / 1.8556, v + (r - y) / 1.5748, n + 1
+    if n < 0.02 * len(px):
+        return {}
+    return {"skin_like_percent": round(100 * n / len(px)), "skin_line_off_degrees": round(math.degrees(math.atan2(v, u)) - 123)}
+
+
+def scopes(path):
+    """Waveform and vectorscope of a picture, side by side, as JPEG bytes."""
+    proc = subprocess.run([M._binary("ffmpeg", "FFMPEG"), "-nostdin", "-v", "error", "-i", path, "-filter_complex",
+                           "[0:v]scale=640:360,format=yuv444p,split[a][b];[a]waveform=intensity=0.2:graticule=green:flags=numbers,scale=640:360,format=rgb24[w];"
+                           "[b]vectorscope=mode=color3:graticule=green:flags=name,scale=360:360,format=rgb24[v];[w][v]hstack", "-frames:v", "1",
+                           "-q:v", "4", "-f", "mjpeg", "-"], capture_output=True, timeout=60)
+    if proc.returncode or not proc.stdout:
+        raise RuntimeError(proc.stderr.decode("utf-8", "replace")[-500:] or "FFmpeg made no scopes")
+    return proc.stdout
+
+
 def outliers(rows, limits=(("brightness", 0.12), ("warm_cool", 0.08), ("green_magenta", 0.05), ("saturation", 0.12))):
     """Which clips sit far from the middle of the group, as {index: [words]}."""
     out = {}

@@ -143,9 +143,9 @@ class Skill(unittest.TestCase):
         self.assertTrue(text.startswith("---\nname: resolve-creative-editor\ndescription: "))
         import unified_server as U
         media = {t["name"] for t in U._media_tools()}
-        real = media | {"edit__" + n for n in E.NAMES} | {
+        real = media | {t["name"] for t in U._create_tools()} | {"edit__" + n for n in E.NAMES} | {
             "legacy__" + t["name"] for t in M.TOOLS if "media__" + t["name"] not in media}
-        used = set(re.findall(r"\b(?:edit|legacy|media)__\w+", text))
+        used = set(re.findall(r"\b(?:edit|legacy|media|create)__\w+", text))
         self.assertTrue(used)
         self.assertEqual(used - real, set())
 

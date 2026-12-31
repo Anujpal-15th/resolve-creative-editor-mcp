@@ -23,6 +23,7 @@ import effects
 import framing
 import luts
 import mcp_server as M
+from creative.recipes import RECIPES, build as build_recipe
 
 S, I, B, N = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}, {"type": "number"}
 IDS = {"type": "array", "items": S}
@@ -121,7 +122,8 @@ TOOLS = [
        "at": N, "confirm": CONFIRM}, ["fixes"]),
     T("review_color", "Pictures and measurements of clips before grading: brightness, clipping, colour cast, saturation, and which "
       "clips differ from the rest. Changes nothing. Same choices as review_framing. Numbers describe, they don't prove a mistake.",
-      {"item_ids": IDS, "start": WHEN, "end": WHEN, "at": N, "limit": I, "offset": I}),
+      {"item_ids": IDS, "start": WHEN, "end": WHEN, "at": N, "limit": I, "offset": I,
+       "scopes": {"type": "boolean", "description": "also a waveform (brightness from left to right) and a vectorscope (colour) under each picture"}}),
     T("grade", "Grade ungraded clips. Look at review_color first; correct before adding a look. Preview shows before | after. Goes into a "
       "new colour version; refuses clips that already have a grade. Afterwards you get Resolve's own frames of the first 4 clips: check them.",
       {"fixes": {"type": "array", "items": {"type": "object", "properties": {
@@ -151,7 +153,10 @@ TOOLS = [
           "type": {"type": "string", "enum": list(effects.FX_NAMES)}, "amount": {"type": "number", "description": "0-1, default 0.5"},
           "at": {"type": "integer", "description": "punch_in, box, flash, zoom_blur, glitch: frame within the clip"}}, "required": ["type"]}},
        "focus": dict(POINT, description="[x, y] a zoom goes towards, 0-1"), "confirm": CONFIRM}, ["item_id", "effects"]),
-    T("remove_look", "Undo edit__film_look or edit__grade (what=grade: takes off the look if there is one, otherwise the grade) or edit__add_effect. Refuses grades and "
+    T("apply_recipe", "Put a ready-made Fusion recipe on one clip: masks, light, titles, particles, compositing. Call create__recipes for what each "
+      "does, its controls and when not to use it. Same rules as add_effect: one composition per clip, last step, undo with remove_look.",
+      {"item_id": S, "recipe": {"type": "string", "enum": list(RECIPES)}, "controls": {"type": "object", "description": "the recipe's own settings by name, from create__recipes"}, "confirm": CONFIRM}, ["item_id", "recipe"]),
+    T("remove_look", "Undo edit__film_look or edit__grade (what=grade: takes off the look if there is one, otherwise the grade), edit__add_effect or edit__apply_recipe. Refuses grades and "
       "compositions it didn't make, or where anything was added since; changed settings inside an effect are lost with it.",
       {"item_ids": IDS, "what": {"type": "string", "enum": ["grade", "effect"]}, "confirm": CONFIRM}, ["item_ids", "what"]),
     T("rough_cut", "Make a NEW timeline from one media-pool clip without its silences, split at scene changes, or from ranges you give. "
@@ -1120,7 +1125,10 @@ def review_color(a):
     def make(item, detail, clip, path, source):
         images.append({"label": f"{item['name']} at {_tc(item['start'])} (id {item['id']}), ungraded source",
                        "data": framing.render(path, source, source, [dict(framing.PLAIN)], grid=False)})
-        return {"id": item["id"], "name": item["name"], "in": _tc(item["start"]), **effects.measure(effects.pixels(path))}
+        if a.get("scopes"):
+            images.append({"label": f"{item['name']}: waveform, vectorscope", "data": effects.scopes(path)})
+        px = effects.pixels(path)
+        return {"id": item["id"], "name": item["name"], "in": _tc(item["start"]), **effects.measure(px), **effects.skin(px)}
     rows, report = _pictures(a, make)
     info = {g["id"]: g for g in _list(_b("grade_info", item_ids=[r["id"] for r in rows])["items"])} if rows else {}
     for i, words in effects.outliers(rows).items():
@@ -1395,8 +1403,9 @@ def film_look(a):
 
 
 # ---------- Fusion effects ----------
-def add_effect(a):
-    (i, item, detail, clip, problem), = _framing_clips([a["item_id"]])
+def _fx_target(i):
+    """The clip, and why it can't take a Fusion composition, or None."""
+    (i, item, detail, clip, _), = _framing_clips([i])
     name = (item or {}).get("name") or i
     why = _no_picture(item, detail, clip)
     if not why and _has_fusion(detail):
@@ -1406,6 +1415,43 @@ def add_effect(a):
     fps, _, _ = _clock()
     if not why and abs(float(parse_fps(clip.get("fps"))) - float(fps)) > 0.01:
         why = "its frame rate differs from the timeline"
+    return i, item, detail, clip, name, why
+
+
+def apply_recipe(a):
+    i, item, detail, clip, name, why = _fx_target(a["item_id"])
+    if why:
+        return _blocked(f"{name}: {why}")
+    if item["duration"] < 4:
+        return _blocked("the clip needs 4 frames or more")
+    path, source = _framing_shot(item, detail, clip, 0)
+    os.remove(path)
+    recipe = a["recipe"]
+    try:
+        nodes, used, moments = build_recipe(recipe, a.get("controls") or {}, item["duration"], source, _framing_size())
+    except ValueError as exc:
+        return _blocked(str(exc))
+    warnings = ["do this last: move_item, trim_item and fix_framing refuse a clip with an effect on it until edit__remove_look"]
+    if RECIPES[recipe][5] == "heavy":
+        warnings.append("heavy: expect slow playback and rendering on this clip")
+    if not a.get("confirm"):
+        shots = [(f"{name}, frame {f}, before", item["start"] + f) for f in moments[:2]]
+        return _with_real_frames(_preview({"item": name, "at": _tc(item["start"]), "recipe": recipe, "does": RECIPES[recipe][2], "avoid": RECIPES[recipe][4],
+                                           "controls": used, "nodes": [n["tool"] for n in nodes]},
+                                          [*warnings, "the pictures show the clip as it is: Resolve's own result comes back after confirming"]), shots)
+    snapshot = _backup_first(a, "before recipe")
+    _b("add_graph", item_id=i, name=recipe, nodes=nodes)
+    invalidate()
+    comps = _b("fx_info", item_ids=[i])[0]["comps"]
+    ok = len(comps) == 1 and comps[0]["name"].startswith(OURS) and all(n["tool"] in comps[0]["tools"] for n in nodes)
+    return _with_real_frames(
+        _op("success" if ok else "partial", ok, {"recipe": recipe, "nodes": len(nodes)}, ["look at the pictures: the nodes are there, which doesn't prove the "
+            "effect looks right"], snapshot=snapshot, item_id=i, controls=used),
+        [(f"{name}, frame {f}, in Resolve now", item["start"] + f) for f in moments])
+
+
+def add_effect(a):
+    i, item, detail, clip, name, why = _fx_target(a["item_id"])
     if why:
         return _blocked(f"{name}: {why}")
     focus = _points(a, "focus", 2) or (0.5, 0.5)
@@ -1873,7 +1919,7 @@ HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_ran
             "add_audio_markers": add_audio_markers, "add_captions": add_captions, "export_srt": export_srt,
             "export_timeline": export_timeline, "review_framing": review_framing,
             "fix_framing": fix_framing, "review_color": review_color, "grade": grade, "film_look": film_look, "make_lut": make_lut,
-            "add_effect": add_effect, "remove_look": remove_look, "rough_cut": rough_cut, "qc_file": qc_file, "batch": batch, "audit_log": audit_log,
+            "add_effect": add_effect, "apply_recipe": apply_recipe, "remove_look": remove_look, "rough_cut": rough_cut, "qc_file": qc_file, "batch": batch, "audit_log": audit_log,
             "creative_guide": creative_guide}
 READ_ONLY = {"creative_guide", "doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file", "review_framing", "review_color"}
 CONFIRMED = {t["name"] for t in TOOLS if "confirm" in t["inputSchema"]["properties"]}

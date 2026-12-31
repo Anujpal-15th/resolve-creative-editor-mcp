@@ -1,0 +1,92 @@
+{
+  "noise reduction": {
+    "words": "noise grain grainy denoise noisy lowlight", "studio_only": true,
+    "options": [
+      {"how": "create__clean_clip with clean=picture: FFmpeg removes the noise into a new file, the original is untouched", "tool": "create__clean_clip", "filters": ["hqdn3d"], "note": "Strong settings smear skin and hair. Check the before and after pictures at full size."},
+      {"how": "Fusion page by hand: add a Remove Noise node", "fusion": ["RemoveNoise"], "by_hand": true, "note": "Works on one frame at a time, so fine detail softens sooner."}
+    ]
+  },
+  "sound noise removal": {
+    "words": "hiss hum voice isolation background sound audio noise", "studio_only": true,
+    "options": [
+      {"how": "create__clean_clip with clean=sound: FFmpeg lowers steady hiss and rumble", "tool": "create__clean_clip", "filters": ["afftdn"], "note": "Steady noise only. It can't separate a voice from music or other voices."}
+    ]
+  },
+  "stabilisation": {
+    "words": "stabilize stabilise shaky shake handheld steady wobble", "studio_only": false,
+    "options": [
+      {"how": "create__clean_clip with clean=shake: FFmpeg steadies the clip into a new file, zooming in a little", "tool": "create__clean_clip", "filters": ["vidstabdetect", "vidstabtransform"], "note": "Edges are cropped. Fast movement keeps its blur."},
+      {"how": "Inspector > Stabilization on the Edit page, by hand", "by_hand": true, "note": "Built into free Resolve, but scripts can't switch it on."}
+    ]
+  },
+  "motion tracking": {
+    "words": "track tracking follow planar object", "studio_only": false,
+    "options": [
+      {"how": "edit__apply_recipe follow_window: look at frames, give the subject's position at a few moments, and the window moves between them", "tool": "edit__apply_recipe", "fusion": ["EllipseMask"], "note": "Good for slow, smooth movement. Add points where direction changes."},
+      {"how": "Fusion page by hand: Tracker or Planar Tracker node", "fusion": ["Tracker"], "by_hand": true, "note": "Exact, but a person has to press Track."}
+    ]
+  },
+  "cutting out a person": {
+    "words": "magic mask rotoscope cutout subject isolation remove background person", "studio_only": true,
+    "options": [
+      {"how": "edit__apply_recipe spotlight or follow_window: a soft shape around the subject instead of an exact outline", "tool": "edit__apply_recipe", "fusion": ["EllipseMask"], "note": "Good for light, blur and colour. Not for replacing a background."},
+      {"how": "Fusion page by hand: a Polygon mask, animated every few frames", "by_hand": true, "note": "Exact but slow. Choose short shots with a clear outline."}
+    ]
+  },
+  "optical flow slow motion": {
+    "words": "slow motion slowmo speed warp interpolate frames", "studio_only": true,
+    "options": [
+      {"how": "Slow only footage shot at a high frame rate with edit__set_speed: real frames need no invention", "tool": "edit__set_speed", "note": "60 fps in a 30 fps timeline can run at 50 percent."},
+      {"how": "Resolve's own retime: clip menu > Retime Process > Optical Flow, by hand", "by_hand": true, "note": "Edges can wobble. Check hands and hair."}
+    ]
+  },
+  "film grain and halation": {
+    "words": "film grain halation bloom glow analog emulation", "studio_only": true,
+    "options": [
+      {"how": "edit__film_look for the colours, then edit__add_effect grain, and edit__apply_recipe bloom", "tool": "edit__apply_recipe", "fusion": ["FilmGrain", "Custom"], "note": "Grain that shows in a small preview is too strong."}
+    ]
+  },
+  "lens blur": {
+    "words": "depth map bokeh defocus shallow lens blur background blur", "studio_only": true,
+    "options": [
+      {"how": "edit__apply_recipe follow_window with effect=blur_outside: everything outside a soft window is blurred", "tool": "edit__apply_recipe", "fusion": ["EllipseMask", "Blur"], "note": "It doesn't know distance, so use a wide soft edge."}
+    ]
+  },
+  "upscaling": {
+    "words": "super scale upscale resolution enlarge sharpen", "studio_only": true,
+    "options": [
+      {"how": "Show small clips small: edit__add_effect box, or edit__apply_recipe soft_background", "tool": "edit__apply_recipe", "fusion": ["Merge"], "note": "Enlarging can't bring back detail that was never filmed."}
+    ]
+  },
+  "power windows": {
+    "words": "power window mask colour area relight vignette", "studio_only": false,
+    "options": [
+      {"how": "edit__apply_recipe spotlight: a soft window that lifts the subject and lowers the rest", "tool": "edit__apply_recipe", "fusion": ["EllipseMask", "BrightnessContrast"], "note": "Works before the Color page."},
+      {"how": "Color page by hand: Windows palette", "by_hand": true, "note": "Scripts can't draw them."}
+    ]
+  },
+  "particles": {
+    "words": "particle particles dust snow sparks embers", "studio_only": false,
+    "options": [
+      {"how": "edit__apply_recipe dust", "tool": "edit__apply_recipe", "fusion": ["pEmitter", "pRender"], "note": "Heavy on slow computers: keep it to short clips."}
+    ]
+  },
+  "automatic captions": {
+    "words": "transcribe speech captions subtitles", "studio_only": true,
+    "options": [
+      {"how": "edit__add_captions or edit__export_srt: transcribed on this computer", "tool": "edit__add_captions", "modules": ["faster_whisper"], "note": "A draft: read it against the sound."}
+    ]
+  },
+  "beat detection": {
+    "words": "beat music tempo rhythm detect", "studio_only": false,
+    "options": [
+      {"how": "create__analyze with kind=music", "tool": "create__analyze", "filters": ["aformat"], "note": "Best on music with clear drums."}
+    ]
+  },
+  "animated titles": {
+    "words": "title lower third kinetic typography motion graphics text animation", "studio_only": false,
+    "options": [
+      {"how": "edit__apply_recipe title or lower_third", "tool": "edit__apply_recipe", "fusion": ["TextPlus", "Merge"], "note": "Editable afterwards on the Fusion page."}
+    ]
+  }
+}

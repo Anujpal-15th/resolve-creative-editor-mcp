@@ -1,5 +1,18 @@
 # Patch notes — DaVinci Resolve MCP
 
+## The creative director (2027-01-01)
+
+- Nine `create__` tools in one package, `creative/`: projects from brief to lessons, a library that remembers, capability check, analysis of references
+  and songs, choosing material, quick previews, a critic, clip repair and Fusion recipes. See the README for what each does.
+- A reference is turned into principles. Concepts that copy it, or that are one idea told three times, are refused.
+- Plans run through `edit__` with one backup. A failed step stops the plan and it continues from there; a step during which Resolve went silent is
+  never repeated without someone looking.
+- `edit__apply_recipe`: nine recipes built from Fusion's own nodes, removed again with `edit__remove_look`. `edit__review_color` can add scopes and says how far
+  skin colours lean from the skin line.
+- Studio-only features get a tested or practical alternative, or an honest "not possible". Gaps are recorded with a way to close them.
+- **Tested** with real FFmpeg on made-up films and songs, and on the fake Resolve. **Not live-tested yet:** the nine recipes, the capability check
+  and running a plan in real Resolve.
+
 ## Flying cards, and a tidier repo (2027-01-01)
 
 - Bridge operations `add_canvas_fx` (a clip as a card flying towards the camera, growing titles, or a plain colour fade, all editable in
