@@ -185,12 +185,10 @@ def lua_long_string(s):
 
 
 @contextlib.contextmanager
-def _bridge_lock(wait):
-    """One request at a time across every process sharing DIR: the bridge has a single request and reply slot.
-
-    An OS file lock, so it is released even if the holder is killed. bridge.lock itself is never deleted.
-    """
-    fd = os.open(os.path.join(DIR, "bridge.lock"), os.O_RDWR | os.O_CREAT)
+def _file_lock(name, wait, busy):
+    """One holder at a time across every process sharing DIR. An OS file lock, so it is released even if the holder is killed.
+    The file itself is never deleted."""
+    fd = os.open(os.path.join(DIR, name), os.O_RDWR | os.O_CREAT)
     try:
         deadline = time.monotonic() + wait
         while True:
@@ -202,8 +200,7 @@ def _bridge_lock(wait):
                 break
             except OSError:
                 if time.monotonic() >= deadline:
-                    raise ConnectionError("Another session is using the Resolve bridge; this request was not sent. "
-                                          "Wait for it to finish, or close the other MCP client.") from None
+                    raise ConnectionError(busy) from None
                 time.sleep(0.05)
         try:
             yield
@@ -214,6 +211,12 @@ def _bridge_lock(wait):
                 fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def _bridge_lock(wait):
+    """The bridge has a single request and reply slot."""
+    return _file_lock("bridge.lock", wait, "Another session is using the Resolve bridge; this request was not sent. "
+                                           "Wait for it to finish, or close the other MCP client.")
 
 
 def _retry_locked(action, *paths):

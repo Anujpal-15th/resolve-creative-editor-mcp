@@ -15,7 +15,7 @@ It works with the **free version** of Resolve and with **Studio**, through
 
 | | Resolve **free** | Resolve **Studio** |
 |---|---|---|
-| Main tools | `create__` (9), `edit__` (35), `legacy__` (31), `media__` (5) | the same, plus all 37 `resolve__` tools |
+| Main tools | `create__` (10), `edit__` (35), `legacy__` (31), `media__` (5) | the same, plus all 37 `resolve__` tools |
 | One-time Resolve setting | None | Preferences > General > External scripting using > **Local** |
 | Each time you open Resolve | Run one line in the Console ([step 3](#3-start-the-bridge)) | Nothing for `resolve__`; the line for `edit__` |
 
@@ -163,7 +163,25 @@ Copy-Item .claude\skills\resolve-creative-editor "$env:USERPROFILE\.claude\skill
 | `create__clean_clip` | Less grain, less hiss, less shake or a steady frame rate, in a new file |
 | `create__recipes` | Fusion recipes for `edit__apply_recipe`: spotlight, moving window, bloom, duotone, light sweep, dust, title, lower third, soft background |
 
-Know its limits: it measures sound but can't hear, its camera-movement words are estimates, its score counts technical faults only, and
+### The studio
+
+For a whole video, `create__studio` runs a production like a small team: production manager, creative director, media analyst, story writer, video
+editor, music director, sound designer, Fusion artist, colorist, capability engineer and quality reviewer.
+
+- **The work fits the content.** It reads the brief and the shape of your footage and picks gaming, reel, story, documentary or general. Each has its own tasks, order,
+  techniques and questions for the final review. "Gameplay highlights as a reel" takes from both. The guess comes with its reasons, and you can overrule it.
+- **Side by side where possible.** The board says which tasks don't depend on each other. On a small computer (under 12 GB of memory) at most three run at once, and only one that
+  works through whole files.
+- **One way to the timeline.** Specialists hand in reports and wanted changes. After somebody else has reviewed them, `action=run` previews them and then makes them, with one
+  backup. Meanwhile other tools can't change that timeline, until `action=pause` or `finish`.
+- **Nothing twice.** A step that never reached Resolve is tried once more. One that may be half done stops the work until somebody has looked (`action=settle`).
+- **Reviews.** The final reviewer answers every question with evidence; a failed one goes back to whoever can repair it. After three failures you are asked.
+- **Any assistant.** The studio calls no AI model itself. One assistant can play every part, or several can claim tasks. It can't make your assistant start helpers.
+- **Your own kinds and roles:** put them in `studio.json` in the bridge folder, in the form of [`knowledge/studio.json`](knowledge/studio.json).
+
+It can't judge taste, and it can't know whether two names on the board are really two different reviewers.
+
+Know the limits of all of this: it measures sound but can't hear, its camera-movement words are estimates, its score counts technical faults only, and
 noise removal uses FFmpeg, not Studio's tools. Everything it remembers is in `creative.db` in the bridge folder on your computer.
 
 ## What works
@@ -194,6 +212,7 @@ Resolve's behaviour.
 | Movement, effects | `edit__add_effect` (push, pan, punch, shake, vignette, blur, box, flash, zoom blur, glitch, halftone, glow, grain through Fusion) | Movement and vignette live-tested; the new effects through the bridge only | Not tested |
 | Fusion recipes | `edit__apply_recipe` | Title, lower third, spotlight, light sweep and the hiding blur live-tested. **Dust doesn't show in real Resolve yet** | Not tested |
 | Creative director | `create__*` | Files: tested with real FFmpeg. Reading Resolve's abilities and running plans: **automated only** | Not tested |
+| Studio | `create__studio`, one executor for all changes | **Automated only** (fake Resolve) | Automated only |
 | Rough cut | `edit__rough_cut` (silences, scene changes or your ranges) | Live-tested | Not tested |
 | Markers | `edit__add_markers`, `edit__add_audio_markers` | Live-tested | Not tested |
 | Captions | `edit__add_captions` (exact length Text+ cards) | Live-tested | Not tested |
@@ -267,7 +286,7 @@ Resolve's behaviour.
 ```
 Claude ──> unified_server.py ─┬─> resolve__  upstream engine ──────────────> Resolve Studio
                               ├─> legacy__   mcp_server.py ──┐
-                              ├─> create__   creative/ (plans) ──> edit__
+                              ├─> create__   creative/ (plans, studio) ──> edit__
                               ├─> edit__     editor_tools.py ─┴─ files ──> resolve_bridge.lua (inside Resolve)
                               └─> media__    FFmpeg / faster-whisper on your files
 ```
@@ -291,6 +310,7 @@ python tests/smoke.py
 ```
 
 `tests/test_creative.py` checks the creative modules on made-up films and songs, and one whole project from reference to lessons.
+`tests/test_studio.py` checks the job board, and that changes reach the timeline once, in order, and only through the executor.
 The others run every `edit__` and `legacy__` tool through the real Lua bridge and a fake Resolve, over both the 21.1 and
 21.2 reply paths, and the `media__` tools on small files made with FFmpeg. Tests that need `lupa` or FFmpeg are skipped
 if it's missing. Transcription uses a fake model. A pass shows our code is consistent, not that Resolve agrees.

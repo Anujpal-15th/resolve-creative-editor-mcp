@@ -69,6 +69,19 @@ so work can stop and continue. An exact recreation, or one named change ("trim t
 
 "Registered" means Resolve has the tool, not that a result was seen. "Unknown" means Resolve wasn't there to ask.
 
+### A whole video: the studio
+Use `create__studio` when a video needs several crafts; for one change or a short edit, the steps above are enough. Do the plan and concepts as above, but hand changes in here.
+
+1. **open** with the brief and footage. Tell the user which kind it took and why.
+2. **board** lists what can be claimed now. **claim** each under its own worker name and follow the brief it returns. Allowed to use helpers? Give each one a task and its brief; helpers never run changes.
+3. **submit** a report with timecodes and the wanted `changes`. Take clip ids from the timeline as it is now: after a cut has run, they are new.
+4. **review** as somebody who didn't make it: look at the evidence, then `good` or `again` with the reason.
+5. **run** shows the changes; after a yes, `confirm=true`. Later tasks open once their cut has run.
+6. `quality` answers every question with a time or a number. Export a small file for it if the user agrees to a render.
+7. **finish** with lessons. **pause** whenever the user wants to edit by hand or with other tools.
+
+"Is working on this timeline" means a production holds it: hand the change in, or `pause`. "In doubt" means look first, then `settle`.
+
 ### Adding a missing capability
 When `need` says `gap` and no simpler idea serves the story as well:
 1. **Record** it: `create__capabilities action=gap` with the project and step.

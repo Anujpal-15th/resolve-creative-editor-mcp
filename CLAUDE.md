@@ -36,7 +36,11 @@
 - Creative requests go through `create__project`: principles, three original concepts, choice, plan, edit, critique, lessons. Never copy a reference
   unless the user asks for an exact recreation.
 - Ask `create__capabilities` before promising an effect. A missing one: use its alternative, or follow "Adding a missing capability" in the skill.
-- `creative/` is one package: `store` (saved data), `library` (lessons, taste), `projects`, `capabilities`, `analysis`, `previews`, `critic`, `cleanup`,
+- A whole video goes through `create__studio`: it picks the crew for the kind of content. Claim the tasks `board` lists, in parallel if helpers are allowed; nobody
+  reviews their own work; only `action=run` changes the timeline. A step in doubt: look at the timeline, then `settle`. Never go round a refusal, `pause` instead.
+- New code that changes Resolve goes through `executor.door`; a new reading bridge operation is added to `executor.HARMLESS`.
+- Roles and kinds of content are data in `knowledge/studio.json`, not code.
+- `creative/` is one package: `executor` (the door), `studio` (job board), `store` (saved data), `library` (lessons, taste), `projects`, `capabilities`, `analysis`, `previews`, `critic`, `cleanup`,
   `recipes`, and `tools` as its only door. New Fusion looks go in `recipes.py`, new repairs in `cleanup.py`, alternatives in `knowledge/alternatives.json`.
 - General lessons may be shared in `knowledge/lessons.json`; the user's taste and projects stay in the bridge folder and are never committed.
 

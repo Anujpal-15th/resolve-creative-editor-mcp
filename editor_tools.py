@@ -8,6 +8,7 @@ Rules every mutating tool follows:
 Responses are compact by default; pass detail/limit for more.
 """
 import array
+import contextlib
 import json
 import math
 import os
@@ -23,6 +24,7 @@ import effects
 import framing
 import luts
 import mcp_server as M
+from creative import executor
 from creative.recipes import RECIPES, build as build_recipe
 
 S, I, B, N = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}, {"type": "number"}
@@ -251,7 +253,12 @@ def invalidate():
 
 
 def _b(op, **args):
-    res = M.call_bridge(op, args, target=_target) if _target else M.call_bridge(op, args)
+    executor.note(op, args)
+    try:
+        res = M.call_bridge(op, args, target=_target) if _target else M.call_bridge(op, args)
+    except ConnectionError:  # it was never picked up
+        executor.never_ran(op, args)
+        raise
     if not res.get("ok"):
         raise RuntimeError(res.get("error", "bridge error"))
     return res.get("result")
@@ -273,6 +280,13 @@ def _list(value):
 
 def _state():
     return _cached("state", lambda: _b("get_state"))
+
+
+def here():
+    """The timeline that is open right now, as the executor names it."""
+    invalidate()
+    s = _state()
+    return f"{s.get('project')} / {s['timeline']}" if s.get("timeline") else None
 
 
 def _clock():
@@ -2214,7 +2228,14 @@ def run(name, args):
         if name in CONFIRMED and not args.get("confirm"):
             _target["preview"] = True  # a preview must not switch the user's timeline
     try:
-        result = _run_step(name, args)
+        previewing = (name in CONFIRMED and not args.get("confirm")) or (name in DRY_RUN and args.get("dry_run"))
+        with contextlib.nullcontext({}) if previewing else executor.door("edit__" + name, here, needs_floor=name not in ("export_timeline", "snapshot_timeline")) as entry:
+            result = _run_step(name, args)
+            status = result.get("_operation", {}).get("status") if isinstance(result, dict) else None
+            if status in ("blocked", "failed", "partial"):
+                entry.update(status=status, reason=result.get("reason") or "")
+    except executor.Refused as exc:
+        return _blocked(str(exc))
     except Exception as exc:
         if not _backup:
             raise
@@ -2237,6 +2258,26 @@ def run(name, args):
         return result
     finally:
         _target = None
+
+
+def run_bridge(op, args):
+    """A legacy__ step of a plan: one bridge operation on the open timeline, through the same door as everything else."""
+    global _target
+    where = here()
+    if not where:
+        return _blocked("no timeline is open")
+    with executor.door("legacy__" + op, where):
+        state = _state()
+        _target = {"project": state["project"], "timeline": state["timeline"]}
+        try:
+            result = _b(op, **args)
+        finally:
+            _target = None
+            invalidate()
+    refused = [k for k, v in result.items() if v is False] if isinstance(result, dict) else []  # one answer per property, or a single ok
+    status = "success" if not refused else "partial" if any(v is True for v in result.values()) else "failed"
+    log_audit("legacy__" + op, args, status)
+    return _op(status, result=result, reason=f"Resolve refused {', '.join(refused)}" if refused else None)
 
 
 def _run_step(name, args):

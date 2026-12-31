@@ -10,6 +10,7 @@ Tool namespaces:
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import pathlib
@@ -274,6 +275,16 @@ class Gateway:
         self.upstream_mode = self._detect_upstream_mode()
         self.started = True
 
+    @staticmethod
+    def _door(name: str, on_timeline: bool):
+        """One change at a time, and none on a timeline a studio production works on."""
+        from creative import executor
+        where = None
+        if on_timeline and executor.floors():  # asking which timeline is open costs a bridge call, so only when it matters
+            import editor_tools
+            where = editor_tools.here()
+        return executor.door(name, where, needs_floor=on_timeline)
+
     def tools_list(self) -> dict[str, Any]:
         tools: list[dict[str, Any]] = []
         self.tool_routes.clear()
@@ -352,7 +363,23 @@ class Gateway:
             if child is None:
                 return {"isError": True, "content": [{"type": "text", "text": f"The {backend} backend is not available."}]}
             child.start(self.protocol)  # no-op while it runs; restarts it after a crash, never resending a request
-            response = child.request("tools/call", {"name": original, "arguments": args}, timeout=1800.0)
+            from creative import executor
+            if backend == "legacy":
+                changes, on_timeline = original not in READ_ONLY_LEGACY, original in executor.ON_TIMELINE
+            else:  # upstream tools take an action; one that doesn't sound like reading counts as a change
+                changes = original not in OFFLINE_UPSTREAM and not executor.READING.match(str(args.get("action") or original))
+                on_timeline = changes
+            try:
+                with self._door(name, on_timeline) if changes else contextlib.nullcontext({}) as entry:
+                    entry["sent"] = 1  # the child sends it, so if it dies nobody knows whether the change happened
+                    response = child.request("tools/call", {"name": original, "arguments": args}, timeout=1800.0)
+                    said = str(response["error"]) if "error" in response else ""
+                    if response.get("result", {}).get("isError"):
+                        said = str(response["result"].get("content"))
+                    if said:
+                        entry.update(status="unknown" if "check the timeline" in said else "failed", reason=said, sent=0)
+            except executor.Refused as exc:
+                return {"isError": True, "content": [{"type": "text", "text": f"Blocked: {exc}"}]}
             if "error" in response:
                 return {"isError": True, "content": [{"type": "text", "text": str(response["error"])}]}
             result = response.get("result", {})

@@ -1,5 +1,17 @@
 # Patch notes — DaVinci Resolve MCP
 
+## The studio, and one door to the timeline (2027-01-01)
+
+- `create__studio`: a job board with eleven roles and five kinds of content, each with its own tasks and review questions. See the README.
+- `creative/executor.py`: every `edit__`, changing `legacy__` and changing `resolve__` call now goes through one door. One change at a time across all sessions, a journal
+  of what began and ended, and a timeline that belongs to a running production is closed to everybody else.
+- **Fixed in the plan runner:** a step that failed halfway was offered for another try and could be done twice; it is now `unknown` until somebody has looked. A step
+  that never reached Resolve is tried once more. A planned `dry_run` counted as done. A partly done step counted as done.
+- A preview counts only for the timeline as it was then: any change in between asks for a new one. After `action=pause` the next run makes a new backup.
+- `create__critique` with a studio project uses the limits of that kind of piece: a documentary may open slowly, a reel may not.
+- Sessions started before this version don't know the lock. Restart them.
+- **Tested** on the fake Resolve only. **Not live-tested.**
+
 ## Fixes from the first live test, and one node per correction (2027-01-01)
 
 The nine recipes and running a plan were tried on free Resolve 21.1. Most worked. Five things didn't, and each now has a test that fails without its fix:
