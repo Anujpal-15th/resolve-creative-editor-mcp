@@ -58,6 +58,11 @@ Vary the lengths. A long calm shot is what makes the fast ones feel fast.
 ## Checks that found real mistakes
 - Look at the frame **on** every cut and one or two after it, and at every layer while it is partly covering another.
 - Look at every shot about four times a second before using it: a hand or passer-by can cross it for half a second.
+- Blur hides in thumbnails. Compare sharpness between clips and between moments of one clip, and use the sharpest upright moment.
+- Phone clips often change frame rate as they play, and a Fusion composition runs at its clip's rate, so movement drifts. Make steady
+  copies at the timeline's rate first; the originals stay untouched.
+- In a wall of small moving pictures, keep the background darker than the pictures and check the title over every background shot.
+- Look for names on uniforms, ID straps and signs before anything is posted, and tell the user.
 - Look at one frame at full size: dots, grain and mask edges can't be judged in thumbnails.
 - Confirm there are no gaps or overlaps on each track, and that the last frame is what you meant.
 - Before replacing many shots, keep a copy of the timeline so the earlier version is never lost.

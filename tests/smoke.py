@@ -1,6 +1,7 @@
 """Smoke test: fake `resolve` (Lua) -> real resolve_bridge.lua -> real mcp_server.py over stdio.
 
-Needs `pip install lupa` (a Lua runtime for Python). Run: python test_smoke.py
+Needs `pip install lupa` (a Lua runtime for Python). Run: python tests/smoke.py
+Not named test_*: it runs on import, which would end `unittest discover`.
 """
 import json
 import os
@@ -15,7 +16,7 @@ try:
 except ImportError:
     import lupa as lua_mod
 
-here = os.path.dirname(os.path.abspath(__file__))
+here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 tmp = tempfile.mkdtemp()
 bridge_dir = os.path.join(tmp, "resolve-claude-bridge")
 os.makedirs(bridge_dir)

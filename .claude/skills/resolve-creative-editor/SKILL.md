@@ -18,7 +18,8 @@ Start with `edit__timeline_summary`. If the bridge isn't running, ask the user t
 - 21.2 and newer: `fusion:RunScript(os.getenv("USERPROFILE").."\\resolve-claude-bridge\\resolve_bridge.lua")`
 - 21.1 and older: `dofile(os.getenv("USERPROFILE").."\\resolve-claude-bridge\\resolve_bridge.lua")`
 
-Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? The server isn't registered or its path is wrong: see the project README.
+Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? If they worked before,
+ask the user to start a new session: the client dropped the connection. If they never did, the server isn't registered or its path is wrong: see the project README.
 
 ## Pick the tool
 | Job | Tool |
@@ -31,6 +32,8 @@ Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? Th
 | Cut | `edit__trim_item`, `edit__move_item`; pauses: `edit__rough_cut` (makes a new timeline, so only to start an edit; in an open edit use `edit__place_clips` with the ranges to keep) |
 | Hide a clip | `edit__set_enabled` (reversible; prefer it to deleting) |
 | Replace a shot | Put the new one on the track above with `edit__place_clips` (no such track? `legacy__add_track` first), then disable the old one |
+| Turn a clip filmed sideways | `legacy__set_item_properties`: `RotationAngle` 90 or -90, then `ZoomX` and `ZoomY` until it fills the frame (1.78 for 9:16 footage in a 16:9 timeline) |
+| Darken a background under text or pictures | Put it on track 1 and lower its `Opacity` with `legacy__set_item_properties` |
 | Sound, transitions | `edit__set_audio`, `edit__normalize_audio`, `edit__set_fades`, `edit__add_transition` |
 | Framing | `edit__review_framing`, then `edit__fix_framing` |
 | Colour | `edit__review_color`, `edit__grade` (`match_to` matches a neighbour), then `edit__film_look` |
@@ -64,6 +67,8 @@ Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? Th
 | "Same colours as before" | Find the old look and strength in `edit__audit_log`, balance the new shot by eye against its neighbours, then add that look. Old correction numbers rarely fit new footage |
 | Call timed out | It may still finish. Inspect the timeline first, even if the user is in a hurry |
 | Resolve stops answering or refuses every edit | Probably a message box open in Resolve. Ask the user to close it, then try the bridge line again |
+| Every change is slow on a busy timeline | Resolve redraws the frame under the playhead each time. Park it on a simple frame with `legacy__goto_timecode` first |
+| The same picture comes back for different timecodes | Resolve is on the Deliver page or behind. Ask the user to open the Edit page, then export the frame again |
 | Subtitles for a trimmed clip | Times follow the source file, not the cut. Transcribe the finished audio, or pass corrected `segments` |
 | Power windows, tracking, your own keyframes | These tools can't. Give the user the steps |
 

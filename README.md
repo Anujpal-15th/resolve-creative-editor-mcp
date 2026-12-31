@@ -258,7 +258,7 @@ Optional environment variables: `RESOLVE_MCP_REPO`, `RESOLVE_MCP_PYTHON`, `RESOL
 ```powershell
 python -m pip install lupa
 python -m unittest discover -s tests -v
-python test_smoke.py
+python tests/smoke.py
 ```
 
 These run every `edit__` and `legacy__` tool through the real Lua bridge and a fake Resolve, over both the 21.1 and

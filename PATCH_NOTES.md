@@ -1,5 +1,15 @@
 # Patch notes — DaVinci Resolve MCP
 
+## Flying cards, and a tidier repo (2027-01-01)
+
+- Bridge operations `add_canvas_fx` (a clip as a card flying towards the camera, growing titles, or a plain colour fade, all editable in
+  Fusion) and `stop_render`. No `edit__` or `legacy__` tool offers them yet.
+- The editing skill and `CREATIVE_GUIDE.md` cover sideways clips, darker backgrounds, slow timelines, stale frames, uneven phone frame
+  rates and names on uniforms.
+- `test_smoke.py` is now `tests/smoke.py`, the bridge folder page is in `docs/`, and `.mcp.json.example` has correct Windows paths.
+- **Live-tested** on free Resolve 21.1: cards, titles and the colour fade, in a 12-second reel of 56 cards. **Not live-tested:** the
+  card's `crop` option, and 21.2. `stop_render` has no automated test.
+
 ## Lessons from a cinematic reel (2026-12-26)
 
 - `CREATIVE_GUIDE.md`, also served by `edit__creative_guide`: choosing shots, rhythm, layers, Fusion traps, the order of a grade and
