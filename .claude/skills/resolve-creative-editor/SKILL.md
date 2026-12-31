@@ -7,6 +7,10 @@ description: Use when the user wants anything done in DaVinci Resolve - cutting,
 
 Look first, change a little, look again. A call that returns success is not proof: the read-back and the frames are.
 
+**Edit in one timeline.** Footage, pictures, text, effects, sound and music all go on tracks of the timeline the user has open;
+no separate timelines for scenes, sections or versions unless the user asks. The only extras are one backup, and the small
+containers Resolve needs for captions and pictures: say what they are.
+
 ## Connect
 Start with `edit__timeline_summary`. If the bridge isn't running, ask the user to open their project, then
 **Workspace > Console > Lua**, paste one line and press Enter (again each time Resolve opens):
@@ -24,7 +28,7 @@ Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? Th
 | What was done here earlier, with which settings | `edit__audit_log` (raise `limit`) |
 | Open another project | `legacy__list_projects`, then `legacy__open_project` when the user asks for it (it saves the open one first) |
 | Start from a folder | `media__make_contact_sheet` per file, `legacy__import_media`, `legacy__create_timeline`, `edit__place_clips` |
-| Cut | `edit__trim_item`, `edit__move_item`; pauses: `edit__rough_cut` (makes a new timeline) |
+| Cut | `edit__trim_item`, `edit__move_item`; pauses: `edit__rough_cut` (makes a new timeline, so only to start an edit; in an open edit use `edit__place_clips` with the ranges to keep) |
 | Hide a clip | `edit__set_enabled` (reversible; prefer it to deleting) |
 | Replace a shot | Put the new one on the track above with `edit__place_clips` (no such track? `legacy__add_track` first), then disable the old one |
 | Sound, transitions | `edit__set_audio`, `edit__normalize_audio`, `edit__set_fades`, `edit__add_transition` |
