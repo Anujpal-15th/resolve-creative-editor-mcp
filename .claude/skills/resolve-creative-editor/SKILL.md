@@ -25,7 +25,7 @@ Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? Th
 | Start from a folder | `media__make_contact_sheet` per file, `legacy__import_media`, `legacy__create_timeline`, `edit__place_clips` |
 | Cut | `edit__trim_item`, `edit__move_item`; pauses: `edit__rough_cut` (makes a new timeline) |
 | Hide a clip | `edit__set_enabled` (reversible; prefer it to deleting) |
-| Replace a shot | Put the new one on the track above with `edit__place_clips`, then disable the old one |
+| Replace a shot | Put the new one on the track above with `edit__place_clips` (no such track? `legacy__add_track` first), then disable the old one |
 | Sound, transitions | `edit__set_audio`, `edit__normalize_audio`, `edit__set_fades`, `edit__add_transition` |
 | Framing | `edit__review_framing`, then `edit__fix_framing` |
 | Colour | `edit__review_color`, `edit__grade` (`match_to` matches a neighbour), then `edit__film_look` |
@@ -33,7 +33,7 @@ Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? Th
 | Text on the picture | `edit__add_captions` |
 | Real subtitle track | `edit__export_srt`; the user imports it: File > Import > Subtitle |
 | See a frame | `legacy__export_frame` |
-| Render, when asked | `legacy__list_render_presets`, `legacy__queue_render`, `legacy__start_render`, `edit__qc_file` |
+| Render, when asked | `legacy__list_render_presets`, `legacy__queue_render`, `legacy__start_render`; repeat `legacy__render_status` until the job is complete, then `edit__qc_file` |
 | Several changes | `edit__batch` |
 
 ## Order of work
@@ -53,7 +53,7 @@ Still failing? `edit__doctor` says what is missing. No `edit__` tools at all? Th
 | Trim or move leaves a gap | Nothing ripples. Move the later clips, or tell the user |
 | Clip has an effect and needs trimming, moving or reframing | Find its settings in `edit__audit_log` (anything not listed was the default, or was changed by hand and will be lost); `edit__remove_look` with `what="effect"`; change it; add the effect again. The grade stays |
 | Clip ids after a move or trim | They change. Inspect again |
-| `box` effect | The clip must sit on a track **above** the shot it covers. `at` counts from that clip's first frame |
+| `box` effect | The clip must sit on a track **above** the shot it covers (`legacy__add_track` if there is none). `at` counts from that clip's first frame |
 | Clip the user graded | Leave it alone. `edit__grade` and `edit__film_look` refuse it, but `edit__copy_grade` would overwrite it |
 | Flat, grey log or HDR footage | Not detected, so look for it. The user adds a Color Space Transform by hand; after that `edit__grade` and `edit__film_look` refuse the clip, so write the look with `edit__make_lut` for them to drag on |
 | "Same colours as before" | Find the old look and strength in `edit__audit_log`, balance the new shot by eye against its neighbours, then add that look. Old correction numbers rarely fit new footage |
