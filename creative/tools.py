@@ -312,6 +312,7 @@ def studio_tool(a):
 
 def _run_studio(key, confirm):
     """The production's only way to the timeline."""
+    studio.data()  # a fault in the user's own studio.json must show now, not after the changes are made
     doc = projects.load(key)
     where = _open_timeline()
     if doc.get("timeline") and doc["timeline"] != where:

@@ -418,6 +418,13 @@ class OneDoor(unittest.TestCase):
         self.assertIn("steps_in_doubt", r["content"][0]["text"])
         self.assertEqual(r["content"][2]["type"], "image")
 
+    def test_broken_own_data_is_refused_before_anything_changes(self):
+        i = self.cut(clip(0))
+        self.call(action="run", id=i)
+        with mock.patch.object(studio, "data", side_effect=ValueError("studio.json: broken")):
+            self.assertIn("broken", self.call(action="run", id=i, confirm=True)["reason"])
+        self.assertEqual((self.video(), executor.floors()), ([], []))
+
     def test_a_run_that_never_got_the_lock_keeps_nobody_out(self):
         i = self.cut(clip(0))
         self.call(action="run", id=i)
