@@ -80,9 +80,9 @@ TOOLS = [
        "alignment": {"type": "string", "enum": ["left", "center", "right"]}, "duration": I0,
        "category": {"type": "string", "enum": ["simple", "fusion", "ofx", "audio"]}}, ["item_id"]),
     T("set_audio", "Set clip volume (dB) and/or pan (-100..100) on audio items, with read-back.",
-      {"item_ids": IDS, "volume_db": N, "pan": N}, ["item_ids"]),
+      {"item_ids": IDS, "volume_db": {**N, "maximum": 30}, "pan": N}, ["item_ids"]),
     T("normalize_audio", "Bring audio clips to a loudness: YouTube -14 LUFS, EBU R128 -23, or target_loudness. The sound is measured and the clip volume "
-      "set from it, replacing the volume it had; `partial` means a loud peak stops it short. Modes without a loudness use Resolve's own.",
+      "set from it, replacing the volume it had; `partial` means a loud peak or Resolve's +30 dB limit stops it short. Modes without a loudness use Resolve's own.",
       {"item_ids": IDS, "mode": S, "target_level": {"type": "number", "description": "highest peak allowed, dBTP, default -1"},
        "target_loudness": {"type": "number", "description": "LUFS, instead of the mode's own"},
        "independent": {"type": "boolean", "description": "Level each clip separately instead of keeping balance"},
@@ -834,6 +834,8 @@ def set_audio(a):
 
 # What each of Resolve's modes aims at, in LUFS. Modes not listed (peak modes) are left to Resolve.
 LOUDNESS = {"YouTube": -14.0, "EBU R128": -23.0, "ATSC A/85": -24.0, "OP-59": -24.0, "TR-B32": -24.0, "Netflix": -27.0}
+MAX_VOLUME = 30.0  # dB; Resolve takes more, says yes and sets this
+HISS = 20.0  # dB; a clip that needs more than this is mostly the noise of the room
 
 
 def _sound_of(path, start, seconds):
@@ -850,7 +852,7 @@ def _sound_of(path, start, seconds):
 
 
 def _loudness_plan(ids, target, ceiling, independent):
-    """({item: new volume in dB}, loudness reached, stopped by a peak). Raises ValueError for sound that can't be measured from its file."""
+    """({item: new volume in dB}, loudness reached, what the user should know, whether it stays below the target). Raises ValueError for sound that can't be measured from its file."""
     fps, _, _ = _clock()
     items, media = {i["id"]: i for i in _items()}, {c["id"]: c for c in _list(_b("list_media"))}
     heard = {}
@@ -867,16 +869,29 @@ def _loudness_plan(ids, target, ceiling, independent):
             raise ValueError(f"{d['name']} could not be measured: {e}")
         if sound["lufs"] is None:
             raise ValueError(f"{d['name']} is silent or too short to measure")
-        heard[d["id"]] = {**sound, "volume": 0.0 if independent else float(volume)}
+        heard[d["id"]] = {**sound, "name": d["name"], "volume": 0.0 if independent else float(volume)}
     loud = lambda group, volumes: 10 * math.log10(sum(heard[i]["seconds"] * 10 ** ((heard[i]["lufs"] + volumes[i]) / 10) for i in group)
                                                   / sum(heard[i]["seconds"] for i in group))
-    now, new, stopped = {i: s["volume"] for i, s in heard.items()}, {}, False
+    now, new, stopped = {i: s["volume"] for i, s in heard.items()}, {}, {}
     for group in [[i] for i in heard] if independent else [list(heard)]:  # together: one change for all, so their balance stays
         wanted = target - loud(group, now)
-        room = min(ceiling - heard[i]["peak"] - now[i] for i in group)
-        stopped = stopped or wanted - room > 0.5
+        peak, limit = min(ceiling - heard[i]["peak"] - now[i] for i in group), min(MAX_VOLUME - now[i] for i in group)
+        room = min(peak, limit)
+        if wanted - room > 0.5:
+            stopped.setdefault("peak" if peak <= limit else "limit", []).append(group)
         new.update({i: round(now[i] + min(wanted, room), 2) for i in group})
-    return new, round(loud(list(heard), new), 1), stopped
+    reaches, warnings = round(loud(list(heard), new), 1), []
+    where = lambda why: ", ".join(f"{heard[g[0]]['name'] if independent else 'this'} at about {loud(g, new):.1f} LUFS" for g in stopped[why])
+    if "peak" in stopped:
+        warnings.append(f"a loud peak stops {where('peak')} instead of {target:g}: going further would distort. Put a limiter on the "
+                        "track in Fairlight, or lower the loud moment, and then raise the rest")
+    if "limit" in stopped:
+        warnings.append(f"Resolve's clip volume ends at +{MAX_VOLUME:g} dB, which stops {where('limit')} instead of {target:g}")
+    noisy = [heard[i]["name"] for i in new if new[i] > HISS]
+    if noisy:
+        warnings.append(f"very quiet, so raising them by more than {HISS:g} dB brings up hiss and room noise: {', '.join(noisy)}. Leave them quieter unless "
+                        "something in them must be heard")
+    return new, reaches, warnings, bool(stopped)
 
 
 def normalize_audio(a):
@@ -895,11 +910,8 @@ def normalize_audio(a):
     target, plan, warnings = a.get("target_loudness", LOUDNESS.get(mode)), None, []
     if target is not None:
         try:
-            volumes, reaches, stopped = _loudness_plan(a["item_ids"], target, a.get("target_level", -1.0), a.get("independent"))
+            volumes, reaches, warnings, stopped = _loudness_plan(a["item_ids"], target, a.get("target_level", -1.0), a.get("independent"))
             plan = {"volume_db": volumes, "target_lufs": target, "reaches_lufs": reaches}
-            if stopped:
-                warnings = [f"a loud peak stops this at about {reaches} LUFS instead of {target:g}: going further would distort. Put a limiter on the "
-                            "track in Fairlight, or lower the loud moment, and then raise the rest"]
         except ValueError as e:
             warnings = [f"{e}; so Resolve's own normalizing is used, which stops at the loudest peak and often stays well below {target:g} LUFS"]
     if not a.get("confirm"):
@@ -2130,7 +2142,7 @@ def batch(a):
     if not a.get("confirm"):
         return _preview([{"tool": o["tool"], "preview": _preview_step(o["tool"], o.get("args") or {})} for o in ops])
     snapshot = snapshot_timeline({"label": "before batch"}).get("snapshot")
-    results = []
+    results, sound = [], True
     for o in ops:
         args = dict(o.get("args") or {}, confirm=True, backup=False)
         before = executor.sent()
@@ -2141,11 +2153,13 @@ def batch(a):
             if executor.half_done(exc, executor.sent() - before):
                 executor.doubt()
         status = r.get("_operation", {}).get("status", "success")
-        results.append({"tool": o["tool"], "status": status, "reason": r.get("reason")})
+        op = r.get("_operation", {})
+        sound = sound and (status in ("success", "planned") or (status == "partial" and op.get("verification") == "passed"))
+        results.append({"tool": o["tool"], "status": status, "reason": r.get("reason") or "; ".join(op.get("warnings") or []) or None})
         if status in ("failed", "blocked"):
             break
     ok = all(r["status"] in ("success", "planned") for r in results) and len(results) == len(ops)
-    return _op("success" if ok else "partial", ok, {"steps_done": sum(r["status"] not in ("failed", "blocked") for r in results)}, results=results, snapshot=snapshot)
+    return _op("success" if ok else "partial", sound and len(results) == len(ops), {"steps_done": sum(r["status"] not in ("failed", "blocked") for r in results)}, results=results, snapshot=snapshot)
 
 
 HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_range": inspect_range,
@@ -2182,6 +2196,8 @@ def _clean(schema, value, where=""):
         raise ValueError(f"{where} must be one of {', '.join(map(str, schema['enum']))}")
     if "minimum" in schema and value < schema["minimum"]:
         raise ValueError(f"{where} must be at least {schema['minimum']}")
+    if "maximum" in schema and value > schema["maximum"]:
+        raise ValueError(f"{where} must be at most {schema['maximum']}")
     if isinstance(value, list) and "items" in schema:
         return [_clean(schema["items"], v, f"{where}[{i}]") for i, v in enumerate(value)]
     if isinstance(value, dict) and "properties" in schema:

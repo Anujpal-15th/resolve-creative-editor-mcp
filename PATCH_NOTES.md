@@ -1,5 +1,14 @@
 # Patch notes — DaVinci Resolve MCP
 
+## First live test of the studio, and a limit for loudness (2027-01-01)
+
+- **`edit__normalize_audio`** asked for +35 dB on a very quiet clip. Resolve stops at +30 dB without saying so, and the step ended in doubt. The plan now stops at the
+  limit and says which loudness that reaches. It also warns when a clip needs more than 20 dB, because that brings up hiss. `edit__set_audio` refuses more than +30 dB.
+  Clips leveled one by one are named with their own loudness. `edit__batch`, plans and the studio now pass these messages on.
+- **Live-tested** on free Resolve 21.1: `create__studio` made one short reel from brief to finish (three clips, a correction, a title, loudness, fades). A lost answer
+  stopped the work and nothing was placed twice, other `edit__` and `legacy__` calls were refused until the pause, and a failed quality answer was repaired.
+  **Not live-tested:** this loudness fix, several helpers at once, recipes other than the title inside a production, and 21.2.
+
 ## The studio, and one door to the timeline (2027-01-01)
 
 - `create__studio`: a job board with eleven roles and five kinds of content, each with its own tasks and review questions. See the README.

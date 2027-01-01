@@ -109,7 +109,8 @@ function Item:GetDuration() return self.duration end
 function Item:GetLeftOffset() return self.left end
 function Item:GetType() return self.type or self.kind end
 function Item:GetProperty(k) if k then return self.props[k] end return copy(self.props) end
-function Item:SetProperty(k, v) if self.props[k] == nil then return false end self.props[k] = v; return true end
+function Item:SetProperty(k, v) if self.props[k] == nil then return false end
+  self.props[k] = k == "AudioVolume" and math.min(v, 30) or v; return true end  -- live: 35.1 dB was accepted and became 30
 function Item:GetFades() return copy(self.fades) end
 function Item:SetFades(f) self.fades = copy(f); return true end
 function Item:GetClipEnabled() return self.enabled end
