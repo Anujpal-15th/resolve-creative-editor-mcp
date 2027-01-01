@@ -1,0 +1,104 @@
+{
+  "roles": {
+    "production_manager": {"does": "Keeps the board moving: hands out ready tasks, runs accepted changes, settles doubts, asks the user when a decision is theirs.", "topics": ["workflow"], "tools": []},
+    "creative_director": {"does": "Decides what the piece is about, how it should feel and what it leaves out. Judges the work of the others against that.", "topics": ["storytelling", "emotion", "composition"], "tools": []},
+    "media_analyst": {"does": "Looks at and listens to every source: what is there, where the best moments are, what is broken. Reports timecodes, never opinions without a picture.", "topics": ["composition", "camera", "lighting"], "tools": [], "heavy": true},
+    "story_writer": {"does": "Finds the order in which things should be told, and writes hooks, narration and titles that say what the picture does not.", "topics": ["storytelling", "emotion", "typography"], "tools": []},
+    "video_editor": {"does": "Builds the cut: which moment, how long, what comes next.", "topics": ["pacing", "transitions", "storytelling"], "tools": ["edit__place_clips", "edit__move_item", "edit__trim_item", "edit__set_enabled", "edit__set_speed", "edit__add_transition", "edit__add_markers", "edit__fix_framing", "legacy__add_track", "legacy__set_item_properties"]},
+    "music_director": {"does": "Chooses music with a known licence for the energy the story needs, and says where its changes should meet the picture.", "topics": ["music", "emotion", "pacing"], "tools": ["edit__place_clips", "edit__set_audio", "edit__set_fades", "edit__add_audio_markers", "legacy__add_track"]},
+    "sound_designer": {"does": "Makes speech clear, keeps the sound of the place, adds effects that belong to something visible, balances it all.", "topics": ["sound", "music"], "tools": ["edit__place_clips", "edit__set_audio", "edit__normalize_audio", "edit__set_fades", "legacy__add_track"], "heavy": true},
+    "fusion_artist": {"does": "Titles, captions and effects, each for a reason in the story.", "topics": ["typography", "effects", "transitions"], "tools": ["edit__apply_recipe", "edit__add_effect", "edit__add_captions", "edit__remove_look", "legacy__add_track", "legacy__add_text_plus", "legacy__style_text_plus"]},
+    "colorist": {"does": "Corrects first, matches neighbours, then adds one look. Leaves clips the user graded alone.", "topics": ["colour", "lighting", "emotion"], "tools": ["edit__grade", "edit__node_grade", "edit__copy_grade", "edit__film_look", "edit__remove_look"], "heavy": true},
+    "capability_engineer": {"does": "Finds or builds what the others need and Resolve Free lacks. Original code, or code whose licence fits MIT; never a way round Studio's licence.", "topics": ["workflow", "effects"], "tools": []},
+    "quality_reviewer": {"does": "Looks at the finished piece as a stranger would and answers every question with evidence. Did not make any of it.", "topics": ["storytelling", "pacing", "sound", "colour"], "tools": [], "heavy": true}
+  },
+  "profiles": {
+    "gaming": {
+      "about": "Gameplay: highlights, reactions, humour, pace",
+      "signs": ["gameplay", "gaming", "game", "gamer", "stream", "streamer", "twitch", "clutch", "kill", "killstreak", "boss", "raid", "speedrun", "minecraft", "valorant", "fortnite", "gta", "obs", "highlights"],
+      "emphasis": ["highlights", "reactions", "humour", "pace"],
+      "techniques": ["show the outcome's first second, then how it came to that", "keep one beat of quiet before the big moment and let the reaction play out", "a joke ends on the reaction: cut there", "zoom or slow down only on what the viewer must not miss", "cut waiting, menus and walking, keep what explains the stakes"],
+      "limits": {"first_shot": 3.5, "hold": 9.0, "loudness": -14},
+      "tasks": [
+        {"id": "moments", "role": "media_analyst", "do": "List every highlight, reaction, fail and funny line with timecode, length and how strong it is. Loud voice peaks are candidates, not proof: look.", "after": []},
+        {"id": "songs", "role": "music_director", "do": "Offer music whose energy fits a build and a payoff, with its licence, and its change points.", "after": []},
+        {"id": "order", "role": "story_writer", "do": "Choose the moments and their order: hook, build, best moment, last laugh. Write the few words the viewer needs.", "after": ["moments"]},
+        {"id": "cut", "role": "video_editor", "do": "Build the cut. Highlights keep their run-up and their reaction.", "after": ["order", "songs"]},
+        {"id": "sound", "role": "sound_designer", "do": "Voice over game over music. Effects only on hits the viewer sees.", "after": ["cut"]},
+        {"id": "graphics", "role": "fusion_artist", "do": "Captions for the lines that matter, and at most a few emphases on the biggest moments.", "after": ["cut"]},
+        {"id": "quality", "role": "quality_reviewer", "do": "Watch it as somebody who doesn't know the game.", "after": ["sound", "graphics"]}],
+      "questions": ["Is something exciting or funny on screen within three seconds?", "Does every highlight keep its reaction?", "Is there no stretch where only waiting, menus or walking is seen?", "Can the voice always be understood over game and music?", "Would somebody who doesn't know the game see why the best moment is good?"]
+    },
+    "reel": {
+      "about": "Short upright video: hook, retention, typography, rhythm",
+      "signs": ["reel", "youtube shorts", "tiktok", "instagram", "insta", "vertical", "upright", "9:16", "viral", "hook", "trend"],
+      "emphasis": ["hook", "retention", "typography", "rhythm"],
+      "techniques": ["the first picture asks a question or shows the best moment", "something new to see or read every two or three seconds", "one typeface, few words, inside the safe middle of the frame", "cut on the music's changes, not on every beat", "let the end lead back into the start"],
+      "limits": {"first_shot": 2.0, "hold": 4.0, "loudness": -14},
+      "tasks": [
+        {"id": "look", "role": "media_analyst", "do": "Find the strongest pictures and moments, and which survive an upright crop.", "after": []},
+        {"id": "songs", "role": "music_director", "do": "Offer music with a clear change for the middle or the end, with its licence and cut points.", "after": []},
+        {"id": "idea", "role": "creative_director", "do": "Three different hooks, one choice with the reason. Unless the user gave the direction, use create__project blueprint and concepts.", "after": ["look"]},
+        {"id": "cut", "role": "video_editor", "do": "Build the cut around the hook and the music's changes.", "after": ["idea", "songs"]},
+        {"id": "colour", "role": "colorist", "do": "Correct, match, one look for the whole reel.", "after": ["cut"]},
+        {"id": "type", "role": "fusion_artist", "do": "Titles and captions that can be read on a phone with the sound off.", "after": ["cut"]},
+        {"id": "sound", "role": "sound_designer", "do": "Balance, fades and loudness for a phone speaker.", "after": ["cut"]},
+        {"id": "quality", "role": "quality_reviewer", "do": "Watch it once at phone size without sound, once with.", "after": ["colour", "type", "sound"]}],
+      "questions": ["Does the first second give a reason to stay?", "Does something new happen at least every three seconds?", "Can every title be read in the time it shows, clear of the app's buttons?", "Do the important cuts meet the music?", "Is there one picture people will remember?"]
+    },
+    "story": {
+      "about": "Personal or fictional story: narrative, emotion, continuity",
+      "signs": ["story", "storytelling", "film", "movie", "narrative", "memory", "memories", "travel", "trip", "journey", "wedding", "family", "vlog", "emotional", "cinematic", "portrait", "goodbye"],
+      "emphasis": ["narrative", "emotion", "continuity"],
+      "techniques": ["one person or question carries the film", "let a look or a silence finish before cutting", "the last picture answers the first", "keep screen direction, light and place consistent inside a scene", "effects and music serve the feeling, never announce it"],
+      "limits": {"first_shot": 8.0, "hold": 14.0, "loudness": -14},
+      "tasks": [
+        {"id": "look", "role": "media_analyst", "do": "Note who and what is in each clip, the feeling, the light, the direction of movement, and usable natural sound.", "after": []},
+        {"id": "idea", "role": "creative_director", "do": "Principles, three concepts and a choice through create__project blueprint, concepts and choose.", "after": ["look"]},
+        {"id": "script", "role": "story_writer", "do": "Scene by scene: what changes, whose moment it is, what is left unsaid.", "after": ["idea"]},
+        {"id": "songs", "role": "music_director", "do": "Music for the chosen feeling, with its licence, and where it should be silent.", "after": ["idea"]},
+        {"id": "cut", "role": "video_editor", "do": "Build the scenes. Keep breaths, looks and pauses that carry meaning.", "after": ["script", "songs"]},
+        {"id": "sound", "role": "sound_designer", "do": "The sound of each place runs under its scene; speech stays natural.", "after": ["cut"]},
+        {"id": "colour", "role": "colorist", "do": "Match inside scenes; let colour follow the turn of the story.", "after": ["cut"]},
+        {"id": "titles", "role": "fusion_artist", "do": "Only the titles the script asks for.", "after": ["cut"]},
+        {"id": "quality", "role": "quality_reviewer", "do": "Watch without knowing the script and retell the story.", "after": ["sound", "colour", "titles"]}],
+      "questions": ["Can you retell in one sentence what the film is about?", "What has changed between the first and the last picture?", "Is the strongest moment given the time to be felt?", "Do place, light and direction stay consistent inside each scene?", "Does the music ever tell the viewer what to feel before the picture does?"]
+    },
+    "documentary": {
+      "about": "Facts and people: accuracy, interviews, B-roll, sources, sound",
+      "signs": ["documentary", "docu", "interview", "interviews", "history", "historical", "facts", "explainer", "report", "journalism", "museum", "science", "biography", "broll", "b-roll", "research", "educational"],
+      "emphasis": ["accuracy", "interviews", "B-roll", "sources", "sound design"],
+      "techniques": ["build the spoken line first, then cover it", "B-roll shows what is said or adds to it; it never fakes it", "mark archive, reconstruction and generated pictures as such", "keep what a person meant: no cut that changes the sense of an answer", "room tone under every edit in speech"],
+      "limits": {"first_shot": 10.0, "hold": 25.0, "loudness": -14},
+      "sources": true,
+      "tasks": [
+        {"id": "log", "role": "media_analyst", "do": "Transcribe the interviews, log quotes with timecode and speaker, and list B-roll by what it truly shows.", "after": []},
+        {"id": "facts", "role": "story_writer", "do": "List every claim the film will make with its source. Unproven ones are left out or named as open.", "after": ["log"]},
+        {"id": "idea", "role": "creative_director", "do": "The question the film answers, its point of view and its tone.", "after": ["log"]},
+        {"id": "script", "role": "story_writer", "do": "Structure from quotes and sourced narration, each with the picture that covers it.", "after": ["facts", "idea"]},
+        {"id": "speech", "role": "video_editor", "do": "Place the spoken line first.", "after": ["script"]},
+        {"id": "broll", "role": "video_editor", "do": "Cover it with B-roll that shows what is said.", "after": ["speech"]},
+        {"id": "songs", "role": "music_director", "do": "Sparse music with its licence; none under the most important words.", "after": ["script"]},
+        {"id": "sound", "role": "sound_designer", "do": "Clean speech, room tone, the sound of places, music well below voices.", "after": ["broll", "songs"]},
+        {"id": "colour", "role": "colorist", "do": "Match interviews; keep archive looking like archive.", "after": ["broll"]},
+        {"id": "names", "role": "fusion_artist", "do": "Names, places, dates and sources on screen, spelled as in the facts list.", "after": ["broll"]},
+        {"id": "quality", "role": "quality_reviewer", "do": "Check every claim, name and date on screen or spoken against the facts list.", "after": ["sound", "colour", "names"]}],
+      "questions": ["Does every claim in the film have a source in the facts list?", "Does each quote still mean what the person meant?", "Does the B-roll show what is said, and is archive or generated material marked?", "Are names, dates and places right everywhere?", "Is every word of speech clear, without jumps in the background sound?"]
+    },
+    "general": {
+      "about": "No clear type: a careful edit that serves the brief",
+      "signs": [],
+      "emphasis": ["what the brief asks for", "clarity", "rhythm"],
+      "techniques": ["say in one sentence what the viewer should know or feel at the end, and drop what doesn't help", "the simplest edit that does it"],
+      "limits": {"first_shot": 5.0, "hold": 12.0, "loudness": -14},
+      "tasks": [
+        {"id": "look", "role": "media_analyst", "do": "What is there, and what is usable.", "after": []},
+        {"id": "idea", "role": "creative_director", "do": "What the piece must achieve and the way to do it.", "after": ["look"]},
+        {"id": "cut", "role": "video_editor", "do": "Build the cut.", "after": ["idea"]},
+        {"id": "sound", "role": "sound_designer", "do": "Clear speech, balanced music, clean ends.", "after": ["cut"]},
+        {"id": "colour", "role": "colorist", "do": "Correct and match.", "after": ["cut"]},
+        {"id": "quality", "role": "quality_reviewer", "do": "Watch it with only the brief in hand.", "after": ["sound", "colour"]}],
+      "questions": ["Does it do what the brief asks?", "Is it clear from the first seconds what this is?", "Is there anything that could go without being missed?", "Is the sound clear and even?"]
+    }
+  }
+}

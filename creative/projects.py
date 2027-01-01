@@ -117,15 +117,15 @@ def choose(key, number, reason, by_user):
     return out
 
 
-def set_plan(key, steps, tools, blocked):
+def bare(args):
+    """Arguments without the switches that belong to whoever runs the step: a planned dry run would count as done and change nothing."""
+    return {k: v for k, v in (args or {}).items() if k not in ("confirm", "backup", "dry_run")}
+
+
+def check_steps(steps, tools, blocked, first=1):
     """steps: [{tool, args, purpose, needs, fallback}]. tools: names that exist. blocked(need) -> why it can't be done here, or None."""
-    doc = load(key)
-    if not doc["chosen"]:
-        raise ValueError("choose a concept first")
-    if not steps:
-        raise ValueError("the plan is empty")
     problems, plan = [], []
-    for i, s in enumerate(steps, 1):
+    for i, s in enumerate(steps, first):
         if s.get("tool") not in tools:
             problems.append(f"step {i}: there is no tool {s.get('tool')}")
         if len(str(s.get("purpose") or "").strip()) < 8:
@@ -134,11 +134,34 @@ def set_plan(key, steps, tools, blocked):
             why = blocked(need)
             if why:
                 problems.append(f"step {i}: {why}")
-        plan.append({"n": i, "tool": s.get("tool"), "args": s.get("args") or {}, "purpose": s.get("purpose"), "needs": s.get("needs") or [],
-                     "fallback": s.get("fallback"), "status": "pending"})
+        plan.append({"n": i, "tool": s.get("tool"), "args": bare(s.get("args")), "purpose": s.get("purpose"), "needs": s.get("needs") or [],
+                     "fallback": s.get("fallback"), "status": "pending", **({"task": s["task"]} if s.get("task") else {})})
     if problems:
         raise ValueError("; ".join(problems))
+    return plan
+
+
+def set_plan(key, steps, tools, blocked):
+    doc = load(key)
+    if not doc["chosen"]:
+        raise ValueError("choose a concept first")
+    if not steps:
+        raise ValueError("the plan is empty")
+    plan = check_steps(steps, tools, blocked)
     return _update(key, lambda d: d.update(plan=plan, stage="edit"))
+
+
+def begin_step(key, step):
+    """Marks a step unknown until it is proven done: a crash must not lead to doing it twice. False if somebody changed or took back the step meanwhile."""
+    took = []
+
+    def edit(d):
+        now = next((s for s in d["plan"] if s["n"] == step["n"]), None)
+        if now and now["status"] in ("pending", "failed") and (now["tool"], now["args"]) == (step["tool"], step["args"]):
+            now["status"] = "unknown"
+            took.append(now)
+    _update(key, edit)
+    return bool(took)
 
 
 def set_step(key, n, **changes):

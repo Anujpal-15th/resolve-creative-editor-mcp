@@ -19,18 +19,19 @@ def _find(out, level, at, what, why, tried, tool=None):
     out.append({"severity": level, "at": round(at, 2) if at is not None else None, "what": what, "why": why, "suggestion": tried, **({"tool": tool} if tool else {})})
 
 
-def structure(shots, music=None, start_in_music=0.0):
+def structure(shots, music=None, start_in_music=0.0, expect=None):
     """Problems visible in the cut list alone: shots = [[start, end], ...] in seconds."""
+    expect = expect or {}
     out, lengths = [], [b - a for a, b in shots]
     end, middle = shots[-1][1], statistics.median(lengths)
     if len(shots) >= 6 and statistics.pstdev(lengths) / statistics.mean(lengths) < 0.18:
         _find(out, 2, None, f"every shot lasts about {middle:.1f} s", "an even beat turns shots into slides", "hold the shot that matters twice as long and shorten the ones around it", "edit__trim_item")
-    if len(shots) > 1 and lengths[0] > max(4.0, 1.8 * middle):
+    if len(shots) > 1 and lengths[0] > max(expect.get("first_shot", 4.0), 1.8 * middle):
         _find(out, 2, 0, f"the first shot lasts {lengths[0]:.1f} s", "people decide in the first seconds whether to stay", "open on the strongest moment, or start this shot later", "edit__trim_item")
     for (a, b), n in zip(shots, lengths):
         if n < 0.12:
             _find(out, 3, a, f"a picture shows for only {n * 1000:.0f} ms", "it reads as a mistake", "remove it, or make it long enough to be a deliberate flash", "edit__trim_item")
-        elif len(shots) > 3 and n > max(6.0, 4 * middle):
+        elif len(shots) > 3 and n > max(expect.get("hold", 6.0), 4 * middle):
             _find(out, 1, a, f"this shot lasts {n:.1f} s, others about {middle:.1f} s", "a long hold needs something happening in it", "check that it earns its length", "edit__trim_item")
     if len(shots) > 3 and lengths[-1] < 0.6 * middle and lengths[-1] < 1.2:
         _find(out, 1, shots[-1][0], f"the last shot lasts {lengths[-1]:.1f} s", "the ending has no time to land", "let the last picture breathe", "edit__trim_item")
@@ -123,7 +124,8 @@ def _timeline(out):
     return {"clips": len(items), "with_effects": on, "effects": names, "cuts": sorted({(i["start"] - base) / fps for i in items})}
 
 
-def review(path=None, music_path=None, music_start=0.0, timeline=False, cuts=None, voice=False):
+def review(path=None, music_path=None, music_start=0.0, timeline=False, cuts=None, voice=False, expect=None):
+    """expect: the limits of this kind of piece (first_shot, hold, loudness), from the studio."""
     out, images, result = [], [], {}
     if timeline:
         result["timeline"] = _timeline(out)
@@ -140,7 +142,7 @@ def review(path=None, music_path=None, music_start=0.0, timeline=False, cuts=Non
                 song = A.music(path, voice)
             except ValueError:
                 song = None
-        out += structure(shots, song, music_start if music_path else 0.0)
+        out += structure(shots, song, music_start if music_path else 0.0, expect)
         worst = _cut_checks(path, shots, out)
         _shot_checks(path, shots, out)
         qc = E.qc_file({"path": path})["qc"]
@@ -152,6 +154,9 @@ def review(path=None, music_path=None, music_start=0.0, timeline=False, cuts=Non
             _find(out, 1, None, "there is no sound", "half of the feeling is missing", "add music or the scene's own sound, or say that it is meant to be silent")
         elif (qc["true_peak_dbfs"] or -99) > -1:
             _find(out, 2, None, f"the sound peaks at {qc['true_peak_dbfs']} dBFS", "it can crackle after uploading", "lower the loudest track by 2 dB", "edit__set_audio")
+        aim, is_ = (expect or {}).get("loudness"), qc["integrated_lufs"]
+        if f["sound"] and aim is not None and is_ is not None and abs(is_ - aim) > 3:
+            _find(out, 1, None, f"the whole piece is at {is_} LUFS, {aim} is usual for this kind", "it will sound weaker or harsher than what plays before it", "bring the loudness closer", "edit__normalize_audio")
         result.update(seconds=end, rhythm=A.rhythm(shots), loudness=qc["integrated_lufs"])
         few = shots if len(shots) <= 20 else [shots[round(i * (len(shots) - 1) / 19)] for i in range(20)]
         images.append({"label": f"{len(few)} shots in order", "data": A.sheet([(path, (a + b) / 2) for a, b in few])})
@@ -160,7 +165,7 @@ def review(path=None, music_path=None, music_start=0.0, timeline=False, cuts=Non
                            "data": A.sheet([(path, t) for c in worst for t in (max(0, c - 0.12), c + 0.08)], columns=2)})
     elif result.get("timeline") and cuts:
         ends = [*cuts[1:], cuts[-1] + 1]
-        out += [x for x in structure([[a, b] for a, b in zip(cuts, ends)]) if x["what"][:13] != "the last shot"]
+        out += [x for x in structure([[a, b] for a, b in zip(cuts, ends)], expect=expect) if x["what"][:13] != "the last shot"]
         result["note"] = "Only the structure was checked. Export a small file and pass its path to have the picture and sound checked."
     out.sort(key=lambda x: (-x["severity"], x["at"] or 0))
     score = max(0, 100 - sum({3: 12, 2: 7, 1: 2}[x["severity"]] for x in out))

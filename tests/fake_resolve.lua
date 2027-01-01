@@ -47,14 +47,39 @@ function Tool:GetInputList() return { { GetAttrs = function() return { INPS_ID =
 -- SetKeyFrames handles are measured from their key.
 local Comp = class()
 local FxTool = {}
+-- Setting names Blackmagic's own Fusion templates use. A name outside the list does nothing in Fusion, so here it is an error.
+local INPUTS = {}
+for id, names in pairs({
+  Background = "Width Height Depth UseFrameFormatSettings Type TopLeftRed TopLeftGreen TopLeftBlue TopLeftAlpha BottomLeftRed BottomLeftGreen BottomLeftBlue BottomLeftAlpha",
+  Blur = "Input EffectMask XBlurSize", BrightnessContrast = "Input EffectMask Gain Brightness ClipWhite",
+  Custom = "Image1 RedExpression GreenExpression BlueExpression AlphaExpression NumberIn1 NumberIn2",
+  EllipseMask = "Center Width Height SoftEdge Invert Angle", RectangleMask = "Center Width Height SoftEdge Invert Angle",
+  Merge = "Background Foreground EffectMask Blend Size Angle Center ApplyMode", MediaOut = "Input",
+  TextPlus = "Width Height Depth UseFrameFormatSettings StyledText Font Style Size Center CharacterSpacing Opacity1 Red1 Green1 Blue1",
+  pEmitter = "Number Lifespan Velocity VelocityVariance Angle AngleVariance Style Region RectRgn.Width RectRgn.Height ParticleStyle.Size ParticleStyle.SizeVariance",
+  pRender = "Input Width Height UseFrameFormatSettings PreGenerateFrames OutputMode" }) do
+  INPUTS[id] = {}
+  for name in names:gmatch("%S+") do INPUTS[id][name] = true end
+end
+local function known(tool, k) if INPUTS[tool.ID] and not INPUTS[tool.ID][k] then error(tool.ID .. " has no input " .. k, 0) end end
 FxTool.__index = function(t, k)
   if FxTool[k] ~= nil then return FxTool[k] end
   return { SetExpression = function(_, e) t.inputs[k] = e end, GetConnectedOutput = function() return { GetTool = function() return t.driven[k] end } end }
 end
 local function fx_tool(comp, id, name) return setmetatable({ ID = id, Name = name, comp = comp, inputs = {}, driven = {}, from = {} }, FxTool) end
-function FxTool:SetInput(k, v) self.inputs[k] = v end
-function FxTool:ConnectInput(k, other) self.from[k] = other; return true end
-function FxTool:AddModifier(k, id) self.driven[k] = self.comp:AddTool(id); return true end
+function FxTool:SetInput(k, v)
+  known(self, k)
+  local group = k:match("^(%w+)Rgn%.")
+  if group and self.inputs.Region ~= group .. "Rgn" then return end  -- a region's settings exist only once it is chosen
+  self.inputs[k] = v
+end
+function FxTool:ConnectInput(k, other)
+  known(self, k)
+  if other.ID == "pRender" and other.inputs.OutputMode ~= "TwoD" then return false end  -- it makes a 3D scene unless told otherwise
+  self.from[k] = other
+  return true
+end
+function FxTool:AddModifier(k, id) known(self, k); self.driven[k] = self.comp:AddTool(id); return true end
 function FxTool:SetKeyFrames(points) self.points = points end
 function FxTool:GetInput(k, f)
   local s = self.driven[k]
@@ -63,8 +88,10 @@ function FxTool:GetInput(k, f)
   for at in pairs(s.points) do if at <= f and (not a or at > a) then a = at end; if at >= f and (not b or at < b) then b = at end end
   if a == b then return s.points[a][1] end
   local u = (f - a) / (b - a)
-  assert(math.abs(s.points[a].RH[1] - (b - a) / 3) < 1e-6 and s.points[a].RH[2] == 0, "handles are relative to their key")
-  return s.points[a][1] + (s.points[b][1] - s.points[a][1]) * u * u * (3 - 2 * u)
+  local p, q, right, left = s.points[a][1], s.points[b][1], s.points[a].RH, s.points[b].LH
+  assert(math.abs(right[1] - (b - a) / 3) < 1e-6 and math.abs(left[1] + (b - a) / 3) < 1e-6, "handles are relative to their key")
+  local w = 1 - u
+  return w * w * w * p + 3 * w * w * u * (p + right[2]) + 3 * w * u * u * (q + left[2]) + u * u * u * q
 end
 function Comp:AddTool(id) local t = fx_tool(self, id, id .. #self.tools); self.tools[#self.tools + 1] = t; return t end
 function Comp:FindTool(name) for _, t in ipairs(self.tools) do if t.Name == name then return t end end end
@@ -109,42 +136,85 @@ end
 function Item:GetFusionCompNameList() local r = {}; for i, c in ipairs(self.comps) do r[i] = c.name end; if self.tool then r[1] = "Template" end; return list(r) end
 function Item:GetFusionCompByName(name) for _, c in ipairs(self.comps) do if c.name == name then return c end end end
 function Item:AddFusionComp() local c = new_comp(); n = n + 1; c.name = "Composition " .. n; self.comps[#self.comps + 1] = c; return c end
-function Item:RenameFusionCompByName(a, b) local c = self:GetFusionCompByName(a); if c then c.name = b end; return c ~= nil end
+-- Notes what really ended up in the composition: "tool.setting" -> value, and the way back from the output to the clip.
+local function describe(comp)
+  local seen = {}
+  local function walk(tool)
+    if seen[tool] then return end
+    seen[tool] = true
+    note("comp", "uses " .. tool.ID)
+    for k, v in pairs(tool.inputs) do note("comp", tool.ID .. "." .. k .. "=" .. (type(v) == "table" and table.concat({ v[1], v[2] }, ",") or tostring(v))) end
+    for k, m in pairs(tool.driven) do 
+      note("comp", tool.ID .. "." .. k .. " moves")
+      if m.driven.X then  -- where it is a quarter of the way to its second point
+        local f = {}
+        for at in pairs(m.driven.X.points) do f[#f + 1] = at end
+        table.sort(f)
+        note("quarter", m:GetInput("X", f[1] + (f[2] - f[1]) / 4))
+      end
+    end
+    for _, from in pairs(tool.from) do walk(from) end
+  end
+  walk(comp:FindTool("MediaOut1"))
+end
+function Item:RenameFusionCompByName(a, b) local c = self:GetFusionCompByName(a); if c then c.name = b; describe(c) end; return c ~= nil end
 function Item:DeleteFusionCompByName(name)
   if #self.comps < 2 then return false end  -- real 21.1 keeps the last one
   for i, c in ipairs(self.comps) do if c.name == name then table.remove(self.comps, i); return true end end
   return false
 end
 function Item:GetTakesCount() return 0 end
-function Item:GetNumNodes() return 1 end
+-- A clip's colour nodes: self.nodes[n] = { label, grade, lut }. As on free 21.1, nothing can add or name one: a node tree only comes
+-- in whole, from a still. Writing to a node that isn't there is refused.
+local function copy_nodes(l) local r = {}; for i, x in ipairs(l) do r[i] = copy(x) end; return r end
+STILLS = {}  -- file name -> nodes, filled by the tests
+function Item:GetNumNodes() return #self.nodes end
 function Item:GetNodeGraph()
-  return { GetNumNodes = function() return 1 end,
-           GetLUT = function() return ((self.lut or ""):gsub("/", "\\")) end,  -- as 21.1 on Windows answers
-           GetToolsInNode = function()
-             local tools = {}
-             if self.lut then tools[1] = "LUT: " .. self.lut end
-             if self.grade then tools[#tools + 1] = "Primary Balance" end
+  local it = self
+  return { GetNumNodes = function() return #it.nodes end,
+           GetNodeLabel = function(_, n) return it.nodes[n].label end,
+           GetLUT = function(_, n) return ((it.nodes[n].lut or ""):gsub("/", "\\")) end,  -- as 21.1 on Windows answers
+           SetLUT = function(_, n, path) return it:SetLUT(n, path) end,
+           ApplyGradeFromDRX = function(_, path, mode)
+             local still = STILLS[path:match("[^\\/]+$")]
+             note("still", path .. "|" .. tostring(mode))
+             if not still then return false end
+             it.nodes = copy_nodes(still)
+             return true
+           end,
+           GetToolsInNode = function(_, n)
+             local tools, node = {}, it.nodes[n]
+             if node.lut then tools[1] = "LUT: " .. node.lut end
+             if node.grade then tools[#tools + 1] = "Primary Balance" end
              return list(tools)
            end }
 end
 function Item:GetVersionNameList() return list(self.versions) end
 function Item:GetCurrentVersion() return { versionName = self.version, versionType = 0 } end
 function Item:AddVersion(name)  -- the new one starts as a copy, as in Resolve
-  self.saved[self.version] = { self.grade, self.lut }; self.versions[#self.versions + 1] = name; self.version = name; return true
+  self.saved[self.version] = copy_nodes(self.nodes); self.versions[#self.versions + 1] = name; self.version = name; return true
 end
 function Item:LoadVersionByName(name)
-  self.saved[self.version] = { self.grade, self.lut }
-  local v = self.saved[name] or {}
-  self.version, self.grade, self.lut = name, v[1], v[2]
+  self.saved[self.version] = copy_nodes(self.nodes)
+  self.version, self.nodes = name, copy_nodes(self.saved[name] or { { label = "" } })
   return true
 end
-function Item:SetCDL(c) self.grade = c.Slope; note("cdl", c.Slope .. "|" .. c.Saturation); return true end
-function Item:SetLUT(node, path) self.lut = path; note("lut", path); return true end
-function Item:CopyGrades(to) for _, x in ipairs(to) do x.grade = self.grade; note("grade_copied", tostring(self.grade)) end; return true end
+function Item:SetCDL(c)
+  local node = self.nodes[tonumber(c.NodeIndex)]
+  if not node then return false end
+  node.grade = c.Slope
+  note("cdl", c.Slope .. "|" .. c.Saturation); note("node", node.label .. "=" .. c.Slope .. "|" .. c.Saturation)
+  return true
+end
+function Item:SetLUT(n, path)
+  if not self.nodes[n] then return false end
+  self.nodes[n].lut = path; note("lut", path); note("node", self.nodes[n].label .. "=" .. path); return true
+end
+function Item:CopyGrades(to) for _, x in ipairs(to) do x.nodes = copy_nodes(self.nodes); note("grade_copied", tostring(self.nodes[1].grade)) end; return true end
 local Timeline = class()
 local function new_item(t, kind, track, name, start, duration, left, clip)
   local it = setmetatable({ id = uid("item"), kind = kind, track = track, name = name, start = start, duration = duration, left = left,
-    clip = clip, enabled = true, comps = {}, versions = { "Version 1" }, version = "Version 1", saved = {}, color = "", flags = {}, markers = {}, linked = {}, speed = 100, fades = { FadeIn = 0, FadeOut = 0 },
+    clip = clip, enabled = true, comps = {}, nodes = { { label = "" } }, versions = { "Version 1" }, version = "Version 1", saved = {}, color = "", flags = {}, markers = {}, linked = {}, speed = 100, fades = { FadeIn = 0, FadeOut = 0 },
     props = kind == "video" and { Pan = 0, Tilt = 0, ZoomX = 1, ZoomY = 1, RotationAngle = 0, Pitch = 0, Yaw = 0, Opacity = 100, FlipX = false, FlipY = false } or { AudioVolume = 0, AudioPan = 0 },
     timeline = t }, Item)
   t.items[#t.items + 1] = it
@@ -199,7 +269,8 @@ function Timeline:InsertFusionTitleIntoTimeline(name)
 end
 function Timeline:GetMediaPoolItem() return self.clip end
 function Timeline:GetNormalizeAudioModes() return { [1] = "EBU R128", [2] = "YouTube", __flags = 1 } end
-function Timeline:NormalizeAudioLevel(l, o) note("normalize", o.normalizationMode .. "|" .. tostring(o.setLevelMode)); return true end
+-- Real 21.1 raised a quiet clip until its peak was at the limit, whatever loudness was asked for, and still said true.
+function Timeline:NormalizeAudioLevel(l, o) for _, x in ipairs(l) do x.props.AudioVolume = 16.1 end; note("normalize", o.normalizationMode .. "|" .. tostring(o.setLevelMode)); return true end
 function Timeline:Export(path, kind) touch(path); note("export", kind); return true end
 
 local function add_timeline(name)
@@ -293,7 +364,7 @@ resolve = { EXPORT_OTIO = "otio", EXPORT_FCPXML_1_10 = "fcpxml", EXPORT_EDL = "e
   GetVersionString = function() return "fake" end, GetCurrentPage = function() return "edit" end,
   OpenPage = function(_, p) note("page", p); return true end }
 resolve.GetProductName = function() return "DaVinci Resolve" end
--- What this fake owns: every Fusion tool but one, and two fonts.
-fusion.GetRegAttrs = function(_, id) if id ~= "RemoveNoise" then return { REGS_ID = id } end end
+-- What this fake owns: every Fusion tool but one, and two fonts. The planar tracker answers to its full name only, as in real 21.1.
+fusion.GetRegAttrs = function(_, id) if id ~= "RemoveNoise" and id ~= "PlanarTracker" then return { REGS_ID = id } end end
 fusion.FontManager = { GetFontList = function() return { Arial = { Bold = "" }, Impact = { Regular = "" } } end }
 add_timeline("Main")

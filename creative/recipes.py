@@ -42,10 +42,14 @@ def follow_window(p, frames, size, canvas):
     if any(not 0 <= v <= 1 for _, x, y in path for v in (x, y)):
         raise ValueError("path positions go from 0 to 1")
     outside = p["effect"] in ("blur_outside", "darken_outside")
-    mask = {"id": "window", "tool": "EllipseMask", "inputs": {"Width": p["width"], "Height": p["width"] * p["tall"], "SoftEdge": p["soft"], "Invert": int(outside)},
-            "keys": {"Center": _ease([[f, *up((x, y))] for f, x, y in path])}}
+    width, height, soft, strength = p["width"], p["width"] * p["tall"], p["soft"], 4 + 36 * p["amount"]
+    if p["effect"] == "blur":  # hiding: the whole width x height box gets the full blur, corners too, and the soft edge lies outside it
+        soft, strength = min(soft, 0.15 * width), min(100, 20 + 60 * p["amount"] + 150 * width)
+        width, height = 1.42 * width + 2 * soft, 1.42 * height + 2 * soft
+    mask = {"id": "window", "tool": "EllipseMask", "inputs": {"Width": width, "Height": height, "SoftEdge": soft, "Invert": int(outside)},
+            "keys": {"Center": _ease([[f, *up((x, y))] for f, x, y in path])}, "steady": True}  # easing at every point would trail behind the subject
     if p["effect"].startswith("blur"):
-        node = {"id": "effect", "tool": "Blur", "inputs": {"XBlurSize": 4 + 36 * p["amount"]}}
+        node = {"id": "effect", "tool": "Blur", "inputs": {"XBlurSize": strength}}
     else:
         node = {"id": "effect", "tool": "BrightnessContrast", "inputs": {"Gain": 1 + 0.5 * p["amount"] if p["effect"] == "lighten" else 1 - 0.7 * p["amount"]}}
     return [mask, {**node, "from": {"Input": "clip", "EffectMask": "window"}}]
@@ -72,16 +76,24 @@ def light_sweep(p, frames, size, canvas):
     end = min(frames - 1, p["at"] + p["frames"])
     if not 0 <= p["at"] < end - 2:
         raise ValueError("at must leave a few frames of the clip for the sweep")
+    # Travel across the beam, not along the picture, from where its soft edge misses every corner to the same place on the other side.
+    # Fusion measures sizes in picture widths, positions in fractions of each side, and turns counter-clockwise.
+    turn, tall, soft = math.radians(p["angle"]), size[1] / size[0], p["width"] * 0.6
+    far = 0.5 * math.cos(turn) + 0.5 * tall * abs(math.sin(turn)) + p["width"] / 2 + soft
+    dx, dy = round(far * math.cos(turn), 5), round(far * math.sin(turn) / tall, 5)
     return [_plate("light", size, p["colour"]),
-            {"id": "beam", "tool": "RectangleMask", "inputs": {"Width": p["width"], "Height": 3, "Angle": p["angle"], "SoftEdge": p["width"] * 0.6},
-             "keys": {"Center": _ease([[p["at"], -0.6, 0.5], [end, 1.6, 0.5]])}},
+            {"id": "beam", "tool": "RectangleMask", "inputs": {"Width": p["width"], "Height": 6, "Angle": p["angle"], "SoftEdge": soft},
+             "keys": {"Center": _ease([[p["at"], 0.5 - dx, 0.5 - dy], [end, 0.5 + dx, 0.5 + dy]])}},
             {**_over("sweep", "clip", "light", p["amount"], "Screen"), "from": {"Background": "clip", "Foreground": "light", "EffectMask": "beam"}}]
 
 
 def dust(p, frames, size, canvas):
     return [{"id": "motes", "tool": "pEmitter", "inputs": {"Number": p["density"], "Lifespan": 120, "Velocity": 0.002 + 0.02 * p["speed"], "VelocityVariance": 0.005,
-                                                         "Angle": p["direction"], "AngleVariance": 60}},
-            {"id": "drawn", "tool": "pRender", "inputs": {"Width": size[0], "Height": size[1], "PreGenerateFrames": 60}, "from": {"Input": "motes"}},
+                                                         "Angle": p["direction"], "AngleVariance": 60,
+                                                         # small round motes born all over the picture; the defaults are single points from one spot
+                                                         "Style": "ParticleStyleBlob", "ParticleStyle.Size": 0.015, "ParticleStyle.SizeVariance": 0.01,
+                                                         "Region": "RectRgn", "RectRgn.Width": 1, "RectRgn.Height": round(size[1] / size[0], 5)}},
+            {"id": "drawn", "tool": "pRender", "inputs": {"Width": size[0], "Height": size[1], "PreGenerateFrames": 60, "OutputMode": "TwoD"}, "from": {"Input": "motes"}},
             {"id": "soft", "tool": "Blur", "inputs": {"XBlurSize": 2 + 6 * p["blur"]}, "from": {"Input": "drawn"}},
             _over("air", "clip", "soft", p["amount"], "Screen")]
 

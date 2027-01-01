@@ -1,5 +1,37 @@
 # Patch notes — DaVinci Resolve MCP
 
+## The studio, and one door to the timeline (2027-01-01)
+
+- `create__studio`: a job board with eleven roles and five kinds of content, each with its own tasks and review questions. See the README.
+- `creative/executor.py`: every `edit__`, changing `legacy__` and changing `resolve__` call now goes through one door. One change at a time across all sessions, a journal
+  of what began and ended, and a timeline that belongs to a running production is closed to everybody else.
+- **Fixed in the plan runner:** a step that failed halfway was offered for another try and could be done twice; it is now `unknown` until somebody has looked. A step
+  that never reached Resolve is tried once more. A planned `dry_run` counted as done. A partly done step counted as done.
+- A preview counts only while the clips stay as they were: one added, removed, moved or trimmed in between asks for a new preview. After `action=pause` the next run makes a new backup.
+- `create__critique` with a studio project uses the limits of that kind of piece: a documentary may open slowly, a reel may not.
+- Sessions started before this version don't know the lock. Restart them.
+- **Tested** on the fake Resolve only. **Not live-tested.**
+
+## Fixes from the first live test, and one node per correction (2027-01-01)
+
+The nine recipes and running a plan were tried on free Resolve 21.1. Most worked. Five things didn't, and each now has a test that fails without its fix:
+
+- **Dust** was invisible: single points in a 3D scene. It is now built as round motes in a 2D picture, and a connection Fusion refuses is an error.
+  **Not solved: a second live test still showed no dust at all.** Don't use this recipe yet.
+- **`follow_window` with `effect=blur`** left the thing it should hide readable, because the soft edge was wider than the window. The whole box you ask for
+  now gets the full blur. The window moves steadily between its points instead of slowing down at each.
+- **Light sweep:** a wide or steep beam stayed on screen. It now starts and ends outside the picture at any width and angle.
+- **`edit__normalize_audio`** said it had worked while Resolve had only raised the clip to its loudest peak, far below -14 LUFS. The sound is now measured
+  with FFmpeg and the volume set from that; when a peak stops it, the answer is `partial` with the loudness it reaches.
+- **Planar tracker** was reported missing: free Resolve knows it as `Dimension.PlanarTracker`.
+
+New: `edit__node_grade` puts each correction in its own labelled node (Exposure, White Balance, Contrast, Skin, Look, Output), from a still you make once.
+See [COLOR_GRADING.md](COLOR_GRADING.md). A still with other or used nodes is refused and the clip goes back to its old version.
+
+- **Live-tested** on free Resolve 21.1, one clip each: `edit__node_grade` (each correction in its own node, Skin empty, the picture within 0.2 of 255 levels
+  of the calculated one, a wrong still refused, undone with `edit__remove_look`), the hiding blur, a wide steep light sweep, both loudness outcomes and the
+  planar tracker. **Not live-tested:** `neutral` and the simple looks in `edit__node_grade`, several clips at once, and 21.2.
+
 ## The creative director (2027-01-01)
 
 - Nine `create__` tools in one package, `creative/`: projects from brief to lessons, a library that remembers, capability check, analysis of references

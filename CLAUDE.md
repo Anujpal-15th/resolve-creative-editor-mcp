@@ -22,6 +22,7 @@
 - `edit__film_look` (3D LUT) goes on after correcting and matching: one look, one strength per scene. Log and HDR footage
   needs a Color Space Transform first, by hand; such clips are then refused, so the user drags the look on (`edit__make_lut` writes it).
   A second look replaces the first. `COLOR_GRADING.md` explains the looks. Never call a look somebody's own LUT.
+- `edit__node_grade` puts each correction in its own labelled node; use it instead of `edit__grade` and `edit__film_look`, never on top. Its Skin node is for the user.
 - Read `CREATIVE_GUIDE.md` (`edit__creative_guide`) before making a reel, recreating a reference or being asked for "something amazing".
   After an edit, fix the tool problems it showed (with a test) or add one general line to the guide. Nothing personal goes in.
 - `edit__add_effect` comes last on a clip: move, trim and reframing refuse it afterwards until `edit__remove_look`.
@@ -35,7 +36,11 @@
 - Creative requests go through `create__project`: principles, three original concepts, choice, plan, edit, critique, lessons. Never copy a reference
   unless the user asks for an exact recreation.
 - Ask `create__capabilities` before promising an effect. A missing one: use its alternative, or follow "Adding a missing capability" in the skill.
-- `creative/` is one package: `store` (saved data), `library` (lessons, taste), `projects`, `capabilities`, `analysis`, `previews`, `critic`, `cleanup`,
+- A whole video goes through `create__studio`: it picks the crew for the kind of content. Claim the tasks `board` lists, in parallel if helpers are allowed; nobody
+  reviews their own work; only `action=run` changes the timeline. A step in doubt: look at the timeline, then `settle`. Never go round a refusal, `pause` instead.
+- New code that changes Resolve goes through `executor.door`; a new reading bridge operation is added to `executor.HARMLESS`.
+- Roles and kinds of content are data in `knowledge/studio.json`, not code.
+- `creative/` is one package: `executor` (the door), `studio` (job board), `store` (saved data), `library` (lessons, taste), `projects`, `capabilities`, `analysis`, `previews`, `critic`, `cleanup`,
   `recipes`, and `tools` as its only door. New Fusion looks go in `recipes.py`, new repairs in `cleanup.py`, alternatives in `knowledge/alternatives.json`.
 - General lessons may be shared in `knowledge/lessons.json`; the user's taste and projects stay in the bridge folder and are never committed.
 

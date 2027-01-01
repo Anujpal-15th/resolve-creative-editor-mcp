@@ -16,7 +16,7 @@ from . import library, store
 
 TABLE = os.path.join(os.path.dirname(library.SEEDS), "alternatives.json")
 FUSION = ("Transform", "Blur", "BrightnessContrast", "EllipseMask", "RectangleMask", "SoftGlow", "FilmGrain", "DirectionalBlur", "Custom",
-          "Merge", "Background", "TextPlus", "Crop", "FastNoise", "pEmitter", "pRender", "RemoveNoise", "Tracker", "PlanarTracker",
+          "Merge", "Background", "TextPlus", "Crop", "FastNoise", "pEmitter", "pRender", "RemoveNoise", "Tracker", "Dimension.PlanarTracker",
           "DeltaKeyer", "LumaKeyer", "ColorCorrector", "Displace")
 FILTERS = ("hqdn3d", "nlmeans", "afftdn", "vidstabdetect", "vidstabtransform", "drawtext", "lut3d", "scale", "waveform", "vectorscope",
            "blackdetect", "freezedetect", "ebur128", "aformat")

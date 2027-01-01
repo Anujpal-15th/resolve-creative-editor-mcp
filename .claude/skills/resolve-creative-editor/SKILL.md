@@ -37,6 +37,7 @@ ask the user to start a new session: the client dropped the connection. If they 
 | Sound, transitions | `edit__set_audio`, `edit__normalize_audio`, `edit__set_fades`, `edit__add_transition` |
 | Framing | `edit__review_framing`, then `edit__fix_framing` |
 | Colour | `edit__review_color`, `edit__grade` (`match_to` matches a neighbour), then `edit__film_look` |
+| Colour the user wants to adjust node by node | `edit__node_grade`, instead of those two; says what to do if the template still is missing |
 | Movement, effects | `edit__add_effect`; take off with `edit__remove_look` |
 | Text on the picture | `edit__add_captions` |
 | Real subtitle track | `edit__export_srt`; the user imports it: File > Import > Subtitle |
@@ -67,6 +68,19 @@ so work can stop and continue. An exact recreation, or one named change ("trim t
 | Font for a mood, sound for a moment | `create__choose_assets` |
 
 "Registered" means Resolve has the tool, not that a result was seen. "Unknown" means Resolve wasn't there to ask.
+
+### A whole video: the studio
+Use `create__studio` when a video needs several crafts; for one change or a short edit, the steps above are enough. Do the plan and concepts as above, but hand changes in here.
+
+1. **open** with the brief and footage. Tell the user which kind it took and why.
+2. **board** lists what can be claimed now. **claim** each under its own worker name and follow the brief it returns. Allowed to use helpers? Give each one a task and its brief; helpers never run changes.
+3. **submit** a report with timecodes and the wanted `changes`. Take clip ids from the timeline as it is now: after a cut has run, they are new.
+4. **review** as somebody who didn't make it: look at the evidence, then `good` or `again` with the reason.
+5. **run** shows the changes; after a yes, `confirm=true`. Later tasks open once their cut has run.
+6. `quality` answers every question with a time or a number. Export a small file for it if the user agrees to a render.
+7. **finish** with lessons. **pause** whenever the user wants to edit by hand or with other tools.
+
+"Is working on this timeline" means a production holds it: hand the change in, or `pause`. "In doubt" means look first, then `settle`.
 
 ### Adding a missing capability
 When `need` says `gap` and no simpler idea serves the story as well:

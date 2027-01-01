@@ -8,6 +8,7 @@ Rules every mutating tool follows:
 Responses are compact by default; pass detail/limit for more.
 """
 import array
+import contextlib
 import json
 import math
 import os
@@ -23,6 +24,7 @@ import effects
 import framing
 import luts
 import mcp_server as M
+from creative import executor
 from creative.recipes import RECIPES, build as build_recipe
 
 S, I, B, N = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}, {"type": "number"}
@@ -79,8 +81,10 @@ TOOLS = [
        "category": {"type": "string", "enum": ["simple", "fusion", "ofx", "audio"]}}, ["item_id"]),
     T("set_audio", "Set clip volume (dB) and/or pan (-100..100) on audio items, with read-back.",
       {"item_ids": IDS, "volume_db": N, "pan": N}, ["item_ids"]),
-    T("normalize_audio", "Normalize audio clips with Resolve's own loudness modes (e.g. 'EBU R128', 'YouTube').",
-      {"item_ids": IDS, "mode": S, "target_level": N, "target_loudness": N,
+    T("normalize_audio", "Bring audio clips to a loudness: YouTube -14 LUFS, EBU R128 -23, or target_loudness. The sound is measured and the clip volume "
+      "set from it, replacing the volume it had; `partial` means a loud peak stops it short. Modes without a loudness use Resolve's own.",
+      {"item_ids": IDS, "mode": S, "target_level": {"type": "number", "description": "highest peak allowed, dBTP, default -1"},
+       "target_loudness": {"type": "number", "description": "LUFS, instead of the mode's own"},
        "independent": {"type": "boolean", "description": "Level each clip separately instead of keeping balance"},
        "confirm": CONFIRM}, ["item_ids"]),
     T("set_speed", "Change clip speed (percentage, 0 = freeze). Doesn't ripple the timeline.",
@@ -141,6 +145,19 @@ TOOLS = [
       {"item_ids": IDS, "look": {"type": "string", "enum": list(luts.LOOKS)},
        "strength": {"type": "number", "description": "0-1, default 0.8; 0.5 is gentle"},
        "lut": {"type": "string", "description": "instead of look: a name made by make_lut"}, "at": N, "confirm": CONFIRM}, ["item_ids"]),
+    T("node_grade", "Grade ungraded clips with every correction in its own labelled node, so the user can adjust each on the Color page: exposure in "
+      "Exposure; neutral and warmth in White Balance; contrast in Contrast; look in Look; saturation in Output. Skin stays empty: a script can't select "
+      "skin, so that is done by hand. Uses a node template still from the templates folder. Use it instead of grade and film_look, not on top of them.",
+      {"fixes": {"type": "array", "items": {"type": "object", "properties": {
+          "item_id": S, "exposure": {"type": "number", "description": "-2 to 2, 0.1 is subtle"},
+          "neutral": dict(POINT, description="[x, y] of something that should be grey or white, 0-1 in the picture"),
+          "warmth": {"type": "number", "description": "-3 cooler to 3 warmer"},
+          "contrast": {"type": "number", "description": "-0.5 to 1, 0.1 is subtle"},
+          "look": {"type": "string", "enum": [*effects.LOOKS, *luts.LOOKS]},
+          "strength": {"type": "number", "description": "of the look, 0-1, default 0.8"},
+          "saturation": {"type": "number", "description": "1 = unchanged"}}, "required": ["item_id"]}},
+       "template": {"type": "string", "description": "name of a still in the templates folder; default the highest version"},
+       "at": N, "confirm": CONFIRM}, ["fixes"]),
     T("make_lut", "Write .cube files into Resolve's LUT folder without touching the timeline: one look, `all` of them, or one learned "
       "from up to 12 reference pictures or videos on this computer that the user may use. Learning reads tones, tint and colour strength; "
       "it can't copy a grade exactly. For Rec.709 pictures: log and HDR footage needs a Color Space Transform before it.",
@@ -156,7 +173,7 @@ TOOLS = [
     T("apply_recipe", "Put a ready-made Fusion recipe on one clip: masks, light, titles, particles, compositing. Call create__recipes for what each "
       "does, its controls and when not to use it. Same rules as add_effect: one composition per clip, last step, undo with remove_look.",
       {"item_id": S, "recipe": {"type": "string", "enum": list(RECIPES)}, "controls": {"type": "object", "description": "the recipe's own settings by name, from create__recipes"}, "confirm": CONFIRM}, ["item_id", "recipe"]),
-    T("remove_look", "Undo edit__film_look or edit__grade (what=grade: takes off the look if there is one, otherwise the grade), edit__add_effect or edit__apply_recipe. Refuses grades and "
+    T("remove_look", "Undo edit__film_look, edit__grade or edit__node_grade (what=grade: takes off the look if there is one, otherwise the grade), edit__add_effect or edit__apply_recipe. Refuses grades and "
       "compositions it didn't make, or where anything was added since; changed settings inside an effect are lost with it.",
       {"item_ids": IDS, "what": {"type": "string", "enum": ["grade", "effect"]}, "confirm": CONFIRM}, ["item_ids", "what"]),
     T("rough_cut", "Make a NEW timeline from one media-pool clip without its silences, split at scene changes, or from ranges you give. "
@@ -236,9 +253,17 @@ def invalidate():
 
 
 def _b(op, **args):
-    res = M.call_bridge(op, args, target=_target) if _target else M.call_bridge(op, args)
+    executor.note(op, args)
+    try:
+        res = M.call_bridge(op, args, target=_target) if _target else M.call_bridge(op, args)
+    except ConnectionError:  # it was never picked up
+        executor.never_ran(op, args)
+        raise
     if not res.get("ok"):
-        raise RuntimeError(res.get("error", "bridge error"))
+        said = res.get("error", "bridge error")
+        if said.startswith("timeline item not found"):  # the bridge looks clips up before it touches anything
+            executor.never_ran(op, args)
+        raise RuntimeError(said)
     return res.get("result")
 
 
@@ -258,6 +283,13 @@ def _list(value):
 
 def _state():
     return _cached("state", lambda: _b("get_state"))
+
+
+def here():
+    """The timeline that is open right now, as the executor names it."""
+    invalidate()
+    s = _state()
+    return f"{s.get('project')} / {s['timeline']}" if s.get("timeline") else None
 
 
 def _clock():
@@ -800,6 +832,53 @@ def set_audio(a):
                [] if ok else ["some items are not audio, or Resolve clamped the value"])
 
 
+# What each of Resolve's modes aims at, in LUFS. Modes not listed (peak modes) are left to Resolve.
+LOUDNESS = {"YouTube": -14.0, "EBU R128": -23.0, "ATSC A/85": -24.0, "OP-59": -24.0, "TR-B32": -24.0, "Netflix": -27.0}
+
+
+def _sound_of(path, start, seconds):
+    """Loudness (LUFS) and true peak (dBTP) of one part of a file; lufs is None for silence or less than 0.4 seconds."""
+    # ponytail: FFmpeg's pick of the audio streams; ask Resolve for the channel mapping if multi-track sources matter
+    proc = subprocess.run([M._binary("ffmpeg", "FFMPEG"), "-nostdin", "-hide_banner", "-ss", f"{max(0.0, start):.4f}", "-t", f"{seconds:.4f}",
+                           "-i", M._media_path(path), "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    if proc.returncode:
+        raise RuntimeError(proc.stderr[-300:])
+    found = parse_qc(proc.stderr)
+    silent = found["integrated_lufs"] is None or found["integrated_lufs"] <= -70 or found["true_peak_dbfs"] is None
+    return {"lufs": None if silent else found["integrated_lufs"], "peak": found["true_peak_dbfs"], "seconds": seconds}
+
+
+def _loudness_plan(ids, target, ceiling, independent):
+    """({item: new volume in dB}, loudness reached, stopped by a peak). Raises ValueError for sound that can't be measured from its file."""
+    fps, _, _ = _clock()
+    items, media = {i["id"]: i for i in _items()}, {c["id"]: c for c in _list(_b("list_media"))}
+    heard = {}
+    for d in _list(_b("item_details", item_ids=ids)):
+        item, volume, speed = items.get(d["id"]) or {}, (d.get("properties") or {}).get("AudioVolume"), _speed(d)
+        path = (media.get(d.get("media_id")) or {}).get("path")
+        if item.get("track_type") != "audio" or volume is None:
+            raise ValueError(f"{d['name']} is not an audio clip")
+        if not path or not os.path.isfile(path) or speed <= 0:
+            raise ValueError(f"{d['name']} has no file that can be measured, or is frozen or reversed")
+        try:
+            sound = _sound_of(path, (item.get("source_start") or 0) / float(fps), item["duration"] * speed / 100 / float(fps))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            raise ValueError(f"{d['name']} could not be measured: {e}")
+        if sound["lufs"] is None:
+            raise ValueError(f"{d['name']} is silent or too short to measure")
+        heard[d["id"]] = {**sound, "volume": 0.0 if independent else float(volume)}
+    loud = lambda group, volumes: 10 * math.log10(sum(heard[i]["seconds"] * 10 ** ((heard[i]["lufs"] + volumes[i]) / 10) for i in group)
+                                                  / sum(heard[i]["seconds"] for i in group))
+    now, new, stopped = {i: s["volume"] for i, s in heard.items()}, {}, False
+    for group in [[i] for i in heard] if independent else [list(heard)]:  # together: one change for all, so their balance stays
+        wanted = target - loud(group, now)
+        room = min(ceiling - heard[i]["peak"] - now[i] for i in group)
+        stopped = stopped or wanted - room > 0.5
+        new.update({i: round(now[i] + min(wanted, room), 2) for i in group})
+    return new, round(loud(list(heard), new), 1), stopped
+
+
 def normalize_audio(a):
     modes = [v for k, v in (_b("audio_modes") or {}).items() if k != "__flags"]
     mode = a.get("mode") or "EBU R128"
@@ -812,14 +891,33 @@ def normalize_audio(a):
         options["targetLevel"] = a["target_level"]
     if a.get("target_loudness") is not None:
         options["targetLoudness"] = a["target_loudness"]
+    # Resolve's own call only raises a clip until its peak is at the limit, whatever loudness was asked for, and says it worked.
+    target, plan, warnings = a.get("target_loudness", LOUDNESS.get(mode)), None, []
+    if target is not None:
+        try:
+            volumes, reaches, stopped = _loudness_plan(a["item_ids"], target, a.get("target_level", -1.0), a.get("independent"))
+            plan = {"volume_db": volumes, "target_lufs": target, "reaches_lufs": reaches}
+            if stopped:
+                warnings = [f"a loud peak stops this at about {reaches} LUFS instead of {target:g}: going further would distort. Put a limiter on the "
+                            "track in Fairlight, or lower the loud moment, and then raise the rest"]
+        except ValueError as e:
+            warnings = [f"{e}; so Resolve's own normalizing is used, which stops at the loudest peak and often stays well below {target:g} LUFS"]
     if not a.get("confirm"):
-        return _preview({"items": len(a["item_ids"]), "options": options}, ["changes clip gain", "a backup timeline is made first"])
+        return _preview({"items": len(a["item_ids"]), **(plan or {"options": options})}, ["changes clip gain", "a backup timeline is made first", *warnings])
     snapshot = _backup_first(a, "before normalize")
+    if plan:
+        for i, volume in volumes.items():
+            _b("set_item_properties", item_id=i, properties={"AudioVolume": volume})
+        got = {d["id"]: (d.get("properties") or {}).get("AudioVolume") for d in _list(_b("item_details", item_ids=a["item_ids"]))}
+        ok = all(got.get(i) is not None and abs(float(got[i]) - v) < 0.05 for i, v in volumes.items())
+        return _op("partial" if stopped or not ok else "success", ok, {"volume_db": got}, warnings + ([] if ok else ["Resolve did not keep every volume"])
+                   + ["measured from the source files; effects, track and bus levels are not included. Check the finished export with edit__qc_file"],
+                   target_lufs=target, reaches_lufs=reaches if ok else None, snapshot=snapshot)
     before = {d["id"]: (d.get("properties") or {}).get("AudioVolume") for d in _list(_b("item_details", item_ids=a["item_ids"]))}
     ok = _b("normalize_audio", item_ids=a["item_ids"], options=options).get("ok")
     after = {d["id"]: (d.get("properties") or {}).get("AudioVolume") for d in _list(_b("item_details", item_ids=a["item_ids"]))}
-    return _op("success" if ok else "failed", None, {"gain_db": {i: [before.get(i), after.get(i)] for i in after}},
-               ["clip-volume read-back may not reflect normalization gain; listen to confirm"], snapshot=snapshot)
+    return _op("failed" if not ok else "success" if target is None else "partial", None, {"gain_db": {i: [before.get(i), after.get(i)] for i in after}},
+               warnings + ["clip-volume read-back may not reflect normalization gain; listen to confirm"], snapshot=snapshot)
 
 
 def set_speed(a):
@@ -1082,13 +1180,33 @@ def _graded(info):
     added = _added(info)  # a grade made here may be redone, unless something was added to it since
     if added:
         return f"it already has a grade of its own ({added}); adjust it on the Color page, or make a new version there and reset its grade"
+    if _is_tree(info):
+        return "it has a node grade from edit__node_grade; adjust its nodes on the Color page, or take it off with edit__remove_look first"
     if _has_look(info):
         return "it has a look from edit__film_look on top; take that off with edit__remove_look, then grade, then add the look again"
     return None
 
 
+NODES = ["Exposure", "White Balance", "Contrast", "Skin", "Look", "Output"]
+TEMPLATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
+
+
+def _is_tree(info):
+    """The node tree node_grade puts on, whatever was changed in it since."""
+    version = info.get("version") or ""
+    return version.startswith(OURS) and version.split(CAME_FROM)[0].endswith(" nodes") and [
+        (n.get("label") or "").strip() for n in info["nodes"]] == NODES
+
+
 def _added(info):
     """What is on a clip's grade besides what was made here, in words, or ''. Changed wheels look the same as a grade made here."""
+    if _is_tree(info):
+        for label, node in zip(NODES, info["nodes"]):
+            lut = (node.get("lut") or "").replace("\\", "/")
+            tools = {t for t in _list(node.get("tools")) if not (lut and t.startswith("LUT"))} - (set() if label == "Skin" else CDL_TOOLS)
+            if tools or lut and not (label == "Look" and lut.startswith(LUT_FOLDER + "/")):
+                return f"{label}: {', '.join(sorted(tools)) or lut}"
+        return ""
     if len(info["nodes"]) > 1:
         return f"{len(info['nodes'])} nodes"
     for node in info["nodes"]:
@@ -1402,6 +1520,122 @@ def film_look(a):
         [(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:4] if p["id"] in versions])
 
 
+# ---------- one correction per node ----------
+def _template(name):
+    """Name and path of a node template: the one asked for, or the highest version, the newest among equals."""
+    try:
+        found = {f[:-4]: os.path.join(TEMPLATES, f) for f in os.listdir(TEMPLATES) if f.lower().endswith(".drx")}
+    except OSError:
+        found = {}
+    if not found:
+        raise ValueError(f"there is no node template yet. On the Color page give one ungraded clip six empty nodes in a row, labelled {', '.join(NODES)}; "
+                         f"right-click the picture > Grab Still; right-click the still > Export, and save it as .drx in {TEMPLATES}")
+    if name and name not in found:
+        raise ValueError(f"no template called {name!r}; there are: {', '.join(sorted(found))}")
+    version = lambda n: int((re.findall(r"\bv(\d+)", n, re.I) or [1])[-1])
+    best = name or max(found, key=lambda n: (version(n), os.path.getmtime(found[n])))
+    return best, found[best]
+
+
+def _node_cdls(px, fix):
+    """{node: CDL}, each worked out from the picture as the nodes before it leave it; a node with nothing to do is left out."""
+    strength = _number(fix, "strength", 0.05, 1, 0.8)
+    if fix.get("look") is not None and fix["look"] not in (*effects.LOOKS, *luts.LOOKS):
+        raise ValueError(f"look must be one of {', '.join([*effects.LOOKS, *luts.LOOKS])}")
+    out = {}
+    for node, wanted in (("Exposure", {"exposure": _number(fix, "exposure", -2, 2, 0)}),
+                         ("White Balance", {"neutral": _points(fix, "neutral", 2), "warmth": _number(fix, "warmth", -3, 3, 0)}),
+                         ("Contrast", {"contrast": _number(fix, "contrast", -0.5, 1, 0)}),
+                         ("Look", {"look": fix.get("look"), "strength": strength} if fix.get("look") in effects.LOOKS else {}),
+                         ("Output", {"saturation": _number(fix, "saturation", 0, 3, 1)})):
+        cdl = effects.grade(px, **wanted)
+        if cdl != effects.NEUTRAL:
+            out[node] = cdl
+            px = [effects.apply(cdl, p) for p in px]
+    return out
+
+
+def node_grade(a):
+    at, fixes = _moment(a), a["fixes"]
+    ids = [f["item_id"] for f in fixes]
+    if not 1 <= len(ids) <= 12 or len(set(ids)) != len(ids):
+        return _blocked("give 1 to 12 fixes, one per clip")
+    info, plan, images = _b("grade_info", item_ids=ids), [], []
+    if "yrgb" not in str(info.get("color_science") or "").lower() or "managed" in str(info.get("color_science")).lower():
+        return _blocked(f"the project uses {info.get('color_science')} colour management, where these numbers would not mean the same")
+    now = {g["id"]: g for g in _list(info["items"])}
+    with tempfile.TemporaryDirectory(prefix="rce_lut_") as folder:
+        name = None
+        try:
+            template, still = _template(a.get("template"))
+            for fix, (i, item, detail, clip, _) in zip(fixes, _framing_clips(ids)):
+                name = (item or {}).get("name") or i
+                why = _no_picture(item, detail, clip) or _graded(now.get(i, {}))
+                if why:
+                    raise ValueError(why)
+                path, source = _framing_shot(item, detail, clip, at)
+                try:
+                    cdls, film = _node_cdls(effects.pixels(path), fix), None
+                    if fix.get("look") in luts.LOOKS:
+                        strength = _number(fix, "strength", 0.05, 1, 0.8)
+                        film = _look_name(fix["look"], strength)
+                        film = film, luts.cube(luts.LOOKS[fix["look"]], strength, title=film)
+                    if not cdls and not film:
+                        raise ValueError("nothing to change; give exposure, neutral, warmth, contrast, look or saturation")
+                    if not a.get("confirm"):
+                        chain = [effects.cdl_filter(cdls[n]) for n in NODES if n in cdls]
+                        if film:
+                            trial = os.path.join(folder, f"{len(plan)}.cube")
+                            with open(trial, "w", encoding="utf-8", newline="\n") as f:
+                                f.write(film[1])
+                            chain.insert(len(chain) - ("Output" in cdls), luts.lut_filter(trial))
+                        images.append({"label": f"{name}: before | after (approximate)", "data": framing.render(
+                            path, source, source, [dict(framing.PLAIN)] * 2, grid=False, last_filter=",".join(chain))})
+                finally:
+                    os.remove(path)
+                plan.append({"id": i, "name": name, "at": _tc(item["start"]), "middle": item["start"] + int(at * item["duration"]),
+                             "cdls": cdls, "film": film, "back": _came_from(now[i].get("version") or "Version 1")})
+        except (RuntimeError, ValueError, OSError) as exc:
+            return _blocked(f"{name}: {exc}" if name else str(exc))
+    shown = {"template": template, "clips": [{**{k: p[k] for k in ("id", "name", "at")},
+                                              "nodes": {**p["cdls"], **({"Look": p["film"][0]} if p["film"] else {})}} for p in plan]}
+    skin = "the Skin node is left empty: a script can't select skin. Adjust it by hand on the Color page if faces need it"
+    if not a.get("confirm"):
+        return {**_preview(shown, [skin, "the after picture is calculated from the source file; log and HDR footage must be converted first",
+                                   "goes into a new colour version, so the present one stays; edit__remove_look goes back to it",
+                                   "move and trim keep only the active version, so do those first if you may want to undo"]), "_images": images}
+    files = {p["film"]: _save_lut(*p["film"])[0] for p in plan if p["film"]}
+    if files:
+        _b("refresh_luts")
+    snapshot, stamp, versions, trouble = _backup_first(a, "before node grade"), OURS + _unique("%H%M%S") + " nodes", {}, []
+    for p in plan:
+        write = [{"node": n, **{k: " ".join(f"{v:g}" for v in c[k]) for k in ("slope", "offset", "power")}, "saturation": f"{c['saturation']:g}"}
+                 for n, c in p["cdls"].items()]
+        if p["film"]:
+            write.append({"node": "Look", "lut": files[p["film"]]})
+        try:
+            _b("apply_node_tree", item_id=p["id"], version=stamp + CAME_FROM + p["back"], path=still, labels=NODES, write=write)
+            versions[p["id"]] = stamp + CAME_FROM + p["back"]
+        except Exception as exc:
+            trouble.append(f"stopped at {p['name']} ({p['at']}): {exc}")
+            break
+    try:
+        after = {g["id"]: g for g in _list(_b("grade_info", item_ids=ids)["items"])}
+    except Exception as exc:
+        after = {}
+        trouble.append(f"the result could not be read back: {exc}")
+    good = 0
+    for p in plan:
+        g = after.get(p["id"]) or {}
+        used = {n for n, node in zip(NODES, g.get("nodes") or []) if _list(node.get("tools")) or node.get("lut")}
+        good += p["id"] in versions and g.get("version") == versions[p["id"]] and _is_tree(g) and used == {*p["cdls"], *(["Look"] if p["film"] else [])}
+    ok = good == len(plan) and not trouble
+    return _with_real_frames(
+        _op("success" if ok else "partial" if versions else "failed", None if ok else False, {"clips_graded": good}, trouble + [
+            skin, "look at the pictures: Resolve reports which nodes are used, but not their values"], snapshot=snapshot, plan=shown),
+        [(f"{p['name']} in Resolve now", p["middle"]) for p in plan[:4] if p["id"] in versions])
+
+
 # ---------- Fusion effects ----------
 def _fx_target(i):
     """The clip, and why it can't take a Fusion composition, or None."""
@@ -1512,7 +1746,7 @@ def remove_look(a):
         for g in _list(_b("grade_info", item_ids=ids)["items"]):
             back = _came_from(g.get("version") or "")
             if back == (g.get("version") or "") or back not in _list(g.get("versions")):
-                return _blocked(f"{items.get(g['id'])}: its grade was not made by edit__grade or edit__film_look")
+                return _blocked(f"{items.get(g['id'])}: its grade was not made by edit__grade, edit__node_grade or edit__film_look")
             if _added(g):
                 return _blocked(f"{items.get(g['id'])}: {_added(g)} was added on the Color page since, and going back would hide it; "
                                 f"to go back anyway, load {back!r} there (right-click the clip > Local Versions)")
@@ -1899,10 +2133,13 @@ def batch(a):
     results = []
     for o in ops:
         args = dict(o.get("args") or {}, confirm=True, backup=False)
+        before = executor.sent()
         try:
             r = run(o["tool"], args)
         except Exception as exc:  # earlier steps are already applied, so report them and the backup
             r = _op("failed", reason=f"{type(exc).__name__}: {exc}")
+            if executor.half_done(exc, executor.sent() - before):
+                executor.doubt()
         status = r.get("_operation", {}).get("status", "success")
         results.append({"tool": o["tool"], "status": status, "reason": r.get("reason")})
         if status in ("failed", "blocked"):
@@ -1918,7 +2155,7 @@ HANDLERS = {"doctor": doctor, "timeline_summary": timeline_summary, "inspect_ran
             "set_speed": set_speed, "copy_grade": copy_grade, "add_markers": add_markers,
             "add_audio_markers": add_audio_markers, "add_captions": add_captions, "export_srt": export_srt,
             "export_timeline": export_timeline, "review_framing": review_framing,
-            "fix_framing": fix_framing, "review_color": review_color, "grade": grade, "film_look": film_look, "make_lut": make_lut,
+            "fix_framing": fix_framing, "review_color": review_color, "grade": grade, "film_look": film_look, "node_grade": node_grade, "make_lut": make_lut,
             "add_effect": add_effect, "apply_recipe": apply_recipe, "remove_look": remove_look, "rough_cut": rough_cut, "qc_file": qc_file, "batch": batch, "audit_log": audit_log,
             "creative_guide": creative_guide}
 READ_ONLY = {"creative_guide", "doctor", "timeline_summary", "inspect_range", "find_media", "audit_log", "qc_file", "review_framing", "review_color"}
@@ -1997,7 +2234,16 @@ def run(name, args):
         if name in CONFIRMED and not args.get("confirm"):
             _target["preview"] = True  # a preview must not switch the user's timeline
     try:
-        result = _run_step(name, args)
+        previewing = (name in CONFIRMED and not args.get("confirm")) or (name in DRY_RUN and args.get("dry_run"))
+        with contextlib.nullcontext({}) if previewing else executor.door("edit__" + name, here, needs_floor=name not in ("export_timeline", "snapshot_timeline")) as entry:
+            if entry.get("waited"):  # another session was changing things; check against what is there now
+                invalidate()
+            result = _run_step(name, args)
+            status = result.get("_operation", {}).get("status") if isinstance(result, dict) else None
+            if status in ("blocked", "failed", "partial"):
+                entry.update(status=status, reason=result.get("reason") or "")
+    except executor.Refused as exc:
+        return _blocked(str(exc))
     except Exception as exc:
         if not _backup:
             raise
@@ -2020,6 +2266,26 @@ def run(name, args):
         return result
     finally:
         _target = None
+
+
+def run_bridge(op, args):
+    """A legacy__ step of a plan: one bridge operation on the open timeline, through the same door as everything else."""
+    global _target
+    where = here()
+    if not where:
+        return _blocked("no timeline is open")
+    with executor.door("legacy__" + op, where):
+        state = _state()
+        _target = {"project": state["project"], "timeline": state["timeline"]}
+        try:
+            result = _b(op, **args)
+        finally:
+            _target = None
+            invalidate()
+    refused = [k for k, v in result.items() if v is False] if isinstance(result, dict) else []  # one answer per property, or a single ok
+    status = "success" if not refused else "partial" if any(v is True for v in result.values()) else "failed"
+    log_audit("legacy__" + op, args, status)
+    return _op(status, result=result, reason=f"Resolve refused {', '.join(refused)}" if refused else None)
 
 
 def _run_step(name, args):
