@@ -211,8 +211,8 @@ Resolve's behaviour.
 | Film looks, LUTs | `edit__film_look`, `edit__make_lut` (thirteen looks, or one learned from your pictures; [guide](COLOR_GRADING.md)) | Live-tested | Not tested |
 | Movement, effects | `edit__add_effect` (push, pan, punch, shake, vignette, blur, box, flash, zoom blur, glitch, halftone, glow, grain through Fusion) | Movement and vignette live-tested; the new effects through the bridge only | Not tested |
 | Fusion recipes | `edit__apply_recipe` | Title, lower third, spotlight, light sweep and the hiding blur live-tested. **Dust doesn't show in real Resolve yet** | Not tested |
-| Creative director | `create__*` | Files: tested with real FFmpeg. Reading Resolve's abilities and running plans: **automated only** | Not tested |
-| Studio | `create__studio`, one executor for all changes | **Automated only** (fake Resolve) | Automated only |
+| Creative director | `create__*` | Files: tested with real FFmpeg. Running a plan live-tested | Not tested |
+| Studio | `create__studio`, one executor for all changes | One short reel live-tested from brief to finish; several helpers at once: **automated only** | Automated only |
 | Rough cut | `edit__rough_cut` (silences, scene changes or your ranges) | Live-tested | Not tested |
 | Markers | `edit__add_markers`, `edit__add_audio_markers` | Live-tested | Not tested |
 | Captions | `edit__add_captions` (exact length Text+ cards) | Live-tested | Not tested |

@@ -310,6 +310,61 @@ class On211(unittest.TestCase):
             self.assertLess(r["reaches_lufs"], -20)
             self.assertIn("peak", " ".join(r["_operation"]["warnings"]))
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_a_very_quiet_clip_stops_at_resolves_own_limit(self):
+        i = self.sound("0.001*sin(2513*t)")
+        for independent in (True, False):  # live, 35.1 dB was asked for, 30 was set and the step ended in doubt
+            shown = self.edit("normalize_audio", "preview", item_ids=[i], target_loudness=-14, independent=independent)
+            self.assertEqual(shown["plan"]["volume_db"], {i: 30})
+            r = self.edit("normalize_audio", "partial", item_ids=[i], target_loudness=-14, independent=independent, confirm=True)
+            self.assertEqual((r["_operation"]["verification"], r["reaches_lufs"]), ("passed", shown["plan"]["reaches_lufs"]))
+            said = " ".join(r["_operation"]["warnings"])
+            self.assertIn("+30 dB", said)
+            self.assertIn("hiss", said)
+            self.assertNotIn("peak stops", said)
+
+    def test_volume_above_resolves_limit_is_refused(self):
+        i = next(x["id"] for x in [self.place(), *E._items()] if x["track_type"] == "audio")
+        volume = lambda: E._b("item_details", item_ids=[i])[0]["properties"]["AudioVolume"]
+        self.assertIn("at most 30", self.edit("set_audio", "blocked", item_ids=[i], volume_db=35)["reason"])
+        steps = [{"tool": "set_audio", "args": {"item_ids": [i], "volume_db": v}} for v in (3, 35)]
+        self.assertIn("at most 30", self.edit("batch", "blocked", operations=steps, confirm=True)["reason"])
+        self.assertEqual(volume(), 0)  # refused as a whole, not halfway
+        self.edit("set_audio", item_ids=[i], volume_db=30)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_loudness_that_falls_short_names_the_clip_also_in_a_batch_and_a_plan(self):
+        from creative import tools
+        quiet = self.sound("0.001*sin(2513*t)")
+        self.legacy("add_track", type="audio")
+        E.invalidate()
+        loud = E.run("place_clips", {"clips": [{"clip": "voice.wav", "start_frame": 0, "end_frame": 60, "record": START + 90, "media_type": 2}], "confirm": True})
+        self.assertEqual(loud["_operation"]["status"], "success")
+        ids = [x["id"] for x in E._items() if x["track_type"] == "audio"]
+        real = E._sound_of(E._b("list_media")[-1]["path"], 0, 2)
+        tone = [real, {"lufs": -20.0, "peak": -17.0, "seconds": 2.0}]
+        step = {"tool": "normalize_audio", "args": {"item_ids": ids, "target_loudness": -14, "independent": True}}
+        for run in (lambda: self.edit("normalize_audio", "partial", **step["args"], confirm=True)["_operation"]["warnings"],
+                    lambda: [self.batch_reason([step])],
+                    lambda: [tools._do_step({"tool": "edit__normalize_audio", "args": step["args"]})[1]]):
+            with mock.patch.object(E, "_sound_of", side_effect=list(tone)):
+                said = " ".join(run())
+            self.assertIn(f"voice.wav at about {real['lufs'] + 30:.1f} LUFS", said)  # its own loudness, not the average of both
+            self.assertIn("hiss", said)
+        with mock.patch.object(E, "_sound_of", return_value={"lufs": -40.0, "peak": -37.0, "seconds": 2.0}):  # target reached, still worth saying
+            self.assertIn("hiss", tools._do_step({"tool": "edit__normalize_audio", "args": {"item_ids": [quiet], "target_loudness": -18}})[1])
+
+    def batch_reason(self, steps):
+        r = self.edit("batch", "partial", operations=steps, confirm=True)
+        self.assertEqual(r["_operation"]["verification"], "passed")  # every volume is what it was meant to be
+        return r["results"][0]["reason"]
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_normal_sound_gets_no_hiss_warning(self):
+        i = self.sound("0.06*sin(2513*t)")
+        shown = self.edit("normalize_audio", "preview", item_ids=[i], target_loudness=-14, target_level=0)
+        self.assertNotIn("hiss", " ".join(shown["_operation"]["warnings"]))
+
     def test_edit_framing(self):
         i = self.place()["id"]
         frame = os.path.join(tempfile.mkdtemp(), "f.png")

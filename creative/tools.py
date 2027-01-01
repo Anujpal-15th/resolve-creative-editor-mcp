@@ -115,7 +115,7 @@ def _do_step(s):
             op = r.get("_operation", {})
             status, reason, touched = op.get("status", "success"), r.get("reason") or "; ".join(op.get("warnings") or []), executor.sent() > before
             if status == "success" or (status == "partial" and op.get("verification") == "passed"):  # done as far as it can be, such as loudness stopped by a peak
-                return "done", reason if status == "partial" else "", r
+                return "done", reason, r
             if status == "partial" or (status == "failed" and touched):
                 return "unknown", f"only partly done: {reason or 'the read-back did not match'}", r
             return "failed", reason or f"the tool answered {status}", r
