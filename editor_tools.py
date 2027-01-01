@@ -869,24 +869,26 @@ def _loudness_plan(ids, target, ceiling, independent):
             raise ValueError(f"{d['name']} could not be measured: {e}")
         if sound["lufs"] is None:
             raise ValueError(f"{d['name']} is silent or too short to measure")
-        heard[d["id"]] = {**sound, "name": d["name"], "volume": 0.0 if independent else float(volume)}
+        heard[d["id"]] = {**sound, "name": f"{d['name']} ({_tc(item['start'])})", "volume": 0.0 if independent else float(volume)}
     loud = lambda group, volumes: 10 * math.log10(sum(heard[i]["seconds"] * 10 ** ((heard[i]["lufs"] + volumes[i]) / 10) for i in group)
                                                   / sum(heard[i]["seconds"] for i in group))
     now, new, stopped = {i: s["volume"] for i, s in heard.items()}, {}, {}
     for group in [[i] for i in heard] if independent else [list(heard)]:  # together: one change for all, so their balance stays
         wanted = target - loud(group, now)
-        peak, limit = min(ceiling - heard[i]["peak"] - now[i] for i in group), min(MAX_VOLUME - now[i] for i in group)
-        room = min(peak, limit)
+        rooms = {i: min((ceiling - heard[i]["peak"] - now[i], "peak"), (MAX_VOLUME - now[i], "volume")) for i in group}  # in a tie "peak" comes first
+        room, why = min(rooms.values())
         if wanted - room > 0.5:
-            stopped.setdefault("peak" if peak <= limit else "limit", []).append(group)
+            stopped.setdefault(why, []).append((group, [heard[i]["name"] for i in group if rooms[i][0] - room < 0.01]))
         new.update({i: round(now[i] + min(wanted, room), 2) for i in group})
     reaches, warnings = round(loud(list(heard), new), 1), []
-    where = lambda why: ", ".join(f"{heard[g[0]]['name'] if independent else 'this'} at about {loud(g, new):.1f} LUFS" for g in stopped[why])
+    where = lambda why: ", ".join(f"{names[0]} at about {loud(g, new):.1f} LUFS" if len(g) == 1 else
+                                  f"all {len(g)} clips at about {loud(g, new):.1f} LUFS" + (f" (held back by {', '.join(names)})" if len(names) < len(g) else "")
+                                  for g, names in stopped[why])
     if "peak" in stopped:
         warnings.append(f"a loud peak stops {where('peak')} instead of {target:g}: going further would distort. Put a limiter on the "
                         "track in Fairlight, or lower the loud moment, and then raise the rest")
-    if "limit" in stopped:
-        warnings.append(f"Resolve's clip volume ends at +{MAX_VOLUME:g} dB, which stops {where('limit')} instead of {target:g}")
+    if "volume" in stopped:
+        warnings.append(f"Resolve's clip volume ends at +{MAX_VOLUME:g} dB, which stops {where('volume')} instead of {target:g}")
     noisy = [heard[i]["name"] for i in new if new[i] > HISS]
     if noisy:
         warnings.append(f"very quiet, so raising them by more than {HISS:g} dB brings up hiss and room noise: {', '.join(noisy)}. Leave them quieter unless "

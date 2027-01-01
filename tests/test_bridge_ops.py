@@ -349,10 +349,42 @@ class On211(unittest.TestCase):
                     lambda: [tools._do_step({"tool": "edit__normalize_audio", "args": step["args"]})[1]]):
             with mock.patch.object(E, "_sound_of", side_effect=list(tone)):
                 said = " ".join(run())
-            self.assertIn(f"voice.wav at about {real['lufs'] + 30:.1f} LUFS", said)  # its own loudness, not the average of both
+            self.assertIn(f"voice.wav ({E._tc(START)}) at about {real['lufs'] + 30:.1f} LUFS", said)  # its own loudness, not the average of both
             self.assertIn("hiss", said)
         with mock.patch.object(E, "_sound_of", return_value={"lufs": -40.0, "peak": -37.0, "seconds": 2.0}):  # target reached, still worth saying
             self.assertIn("hiss", tools._do_step({"tool": "edit__normalize_audio", "args": {"item_ids": [quiet], "target_loudness": -18}})[1])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_loudness_warnings_tell_cuts_of_one_file_apart(self):
+        self.sound("0.001*sin(2513*t)")
+        for n in (1, 2):
+            E.run("place_clips", {"clips": [{"clip": "voice.wav", "start_frame": 0, "end_frame": 60, "record": START + 90 * n, "media_type": 2}], "confirm": True})
+        ids = [x["id"] for x in sorted(E._items(), key=lambda x: x["start"]) if x["track_type"] == "audio"]
+        at = [f"voice.wav ({E._tc(START + 90 * n)})" for n in range(3)]
+        quiet, peaky, normal = ({"lufs": l, "peak": p, "seconds": 2.0} for l, p in ((-50.0, -47.0), (-30.0, -3.0), (-20.0, -17.0)))
+
+        def said(sounds, **args):
+            with mock.patch.object(E, "_sound_of", side_effect=sounds):
+                return self.edit("normalize_audio", "preview", item_ids=ids, target_loudness=-14, **args)["_operation"]["warnings"]
+        warnings = said([quiet, peaky, normal], independent=True)
+        peak, limit, hiss = (next(w for w in warnings if word in w) for word in ("loud peak", "+30 dB", "hiss"))
+        for text, clip in ((peak, 1), (limit, 0), (hiss, 0)):
+            self.assertEqual([a in text for a in at], [n == clip for n in range(3)], text)
+        # leveled together, one clip holds all of them back: the one with the peak, or the one already near +30 dB
+        text = next(w for w in said([normal, peaky, normal]) if "loud peak" in w)
+        self.assertEqual([a in text for a in at], [False, True, False], text)
+        # equally quiet clips reach the limit together, so none of them is to blame; two equal ones are both named
+        text = next(w for w in said([quiet, quiet, quiet]) if "+30 dB" in w)
+        self.assertEqual(([a in text for a in at], "held back" in text, "all 3 clips" in text), ([False] * 3, False, True), text)
+        text = next(w for w in said([peaky, normal, peaky]) if "loud peak" in w)
+        self.assertEqual([a in text for a in at], [True, False, True], text)
+        self.edit("set_audio", item_ids=[ids[2]], volume_db=10)  # the peak of one and the limit of another stop at the same point: +20 dB
+        said_all = said([{**peaky, "peak": -21.0, "lufs": -40.0}, quiet, quiet])
+        text = next(w for w in said_all if "loud peak" in w)  # the peak is the one with something to do about it
+        self.assertEqual([a in text for a in at], [True, False, True], text)
+        self.edit("set_audio", item_ids=[ids[2]], volume_db=28)
+        text = next(w for w in said([normal, normal, {**quiet, "lufs": -60.0, "peak": -57.0}]) if "+30 dB" in w)
+        self.assertEqual([a in text for a in at], [False, False, True], text)
 
     def batch_reason(self, steps):
         r = self.edit("batch", "partial", operations=steps, confirm=True)
